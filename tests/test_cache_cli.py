@@ -1,0 +1,257 @@
+import argparse
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import torch
+from torch import nn
+
+from worldmodels.__main__ import (
+    run_cache_metaworld,
+    run_cache_ogbench,
+    run_generate_metaworld_data,
+)
+from worldmodels.benchmarks.metaworld import METAWORLD_CUSTOM16
+from worldmodels.cache import CacheManifest, load_trajectory_cache
+from worldmodels.checkpoint import load_checkpoint, save_checkpoint
+from worldmodels.encoder import CrossAttentionPooler, PatchLatentEncoder
+
+
+class TinyBackbone(nn.Module):
+    def __init__(self) -> None:
+        super().__init__()
+        self.embed_dim = 4
+        self.weight = nn.Parameter(torch.tensor(1.0))
+
+    def forward(self, images: torch.Tensor) -> torch.Tensor:
+        values = images.float().mean(dim=(1, 2, 3)) * self.weight
+        return values[:, None, None].expand(-1, 4, 4)
+
+
+class TinyEnvironment:
+    def __init__(self) -> None:
+        self.closed = False
+
+    def close(self) -> None:
+        self.closed = True
+
+
+class OGBenchCacheCommandTests(unittest.TestCase):
+    def test_cache_command_saves_reproducible_pooler_and_provenance(self) -> None:
+        dataset = {
+            "observations": torch.zeros(4, 8, 8, 3, dtype=torch.uint8),
+            "actions": torch.zeros(4, 2),
+            "terminals": torch.tensor([False, False, False, True]),
+            "next_observations": torch.zeros(4, 8, 8, 3, dtype=torch.uint8),
+        }
+        environment = TinyEnvironment()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            encoder_checkpoint = root / "vjepa.pt"
+            encoder_checkpoint.touch()
+            pooler_output = root / "pooler.pt"
+            train_output = root / "train"
+            validation_output = root / "validation"
+            args = argparse.Namespace(
+                env="visual-cube-single-play-v0",
+                encoder_checkpoint=str(encoder_checkpoint),
+                train_output=str(train_output),
+                validation_output=str(validation_output),
+                vjepa_model="large",
+                vjepa_repo="facebookresearch/vjepa2",
+                pooler_checkpoint=None,
+                pooler_output=str(pooler_output),
+                latent_tokens=2,
+                latent_dim=8,
+                pooler_heads=2,
+                pooler_layers=1,
+                encoder_dtype="float32",
+                batch_size=2,
+                shard_size=1,
+                max_trajectories=None,
+                dataset_dir=None,
+                use_memmap_dataset=False,
+                regular_dataset=False,
+                seed=4,
+                device="cpu",
+            )
+            with (
+                patch(
+                    "worldmodels.benchmarks.ogbench.make_env_and_datasets",
+                    return_value=(environment, dataset, dataset),
+                ),
+                patch(
+                    "worldmodels.vjepa.load_vjepa2_1_backbone",
+                    return_value=TinyBackbone(),
+                ),
+            ):
+                result = run_cache_ogbench(args)
+            self.assertTrue(environment.closed)
+            self.assertEqual(result["train_manifest"]["num_trajectories"], 1)
+            self.assertEqual(result["train_manifest"]["latent_tokens"], 2)
+            self.assertEqual(result["train_manifest"]["latent_dim"], 8)
+            self.assertTrue(pooler_output.is_file())
+            metadata = json.loads((train_output / "extraction.json").read_text())
+            self.assertEqual(metadata["env_name"], args.env)
+            self.assertEqual(metadata["pooler_config"]["input_dim"], 4)
+            self.assertEqual(metadata["compact_dataset"], True)
+
+            pooler = CrossAttentionPooler(
+                latent_tokens=2,
+                model_dim=8,
+                heads=2,
+                layers=1,
+                input_dim=4,
+            )
+            load_checkpoint(pooler_output, model=pooler)
+            encoder = PatchLatentEncoder(TinyBackbone(), pooler).eval()
+            image = dataset["observations"][0].float().permute(2, 0, 1).unsqueeze(0)
+            with torch.no_grad():
+                reproduced = encoder(image)
+            cached = load_trajectory_cache(train_output)[0].latents[0].unsqueeze(0)
+            self.assertTrue(torch.allclose(reproduced, cached, atol=1e-3))
+
+            args.max_trajectories = 1
+            args.resume = True
+            with (
+                patch(
+                    "worldmodels.benchmarks.ogbench.make_env_and_datasets",
+                    return_value=(environment, dataset, dataset),
+                ),
+                patch(
+                    "worldmodels.vjepa.load_vjepa2_1_backbone",
+                    return_value=TinyBackbone(),
+                ),
+            ):
+                resumed = run_cache_ogbench(args)
+            self.assertEqual(resumed["train_manifest"]["num_trajectories"], 1)
+            self.assertEqual(resumed["validation_manifest"]["num_trajectories"], 1)
+
+    def test_cache_command_requires_a_pooler_checkpoint_or_output(self) -> None:
+        args = argparse.Namespace(
+            batch_size=1,
+            shard_size=1,
+            max_trajectories=None,
+            dataset_dir=None,
+            use_memmap_dataset=False,
+            regular_dataset=False,
+            pooler_checkpoint=None,
+            pooler_output=None,
+        )
+        with self.assertRaisesRegex(ValueError, "--pooler-checkpoint or --pooler-output"):
+            run_cache_ogbench(args)
+
+
+class MetaWorldDataCommandTests(unittest.TestCase):
+    def test_generation_defaults_to_custom16_and_forwards_protocol(self) -> None:
+        args = argparse.Namespace(
+            tasks=None,
+            output="data/metaworld",
+            episodes_per_task=3,
+            max_steps=25,
+            image_size=32,
+            seed=7,
+            max_attempts=2,
+            resume=False,
+        )
+        expected = {"episodes": 48, "successful_episodes": 48}
+        with patch(
+            "worldmodels.benchmarks.metaworld.generate_metaworld_expert_data",
+            return_value=expected,
+        ) as generate:
+            result = run_generate_metaworld_data(args)
+        self.assertIs(result, expected)
+        generate.assert_called_once_with(
+            METAWORLD_CUSTOM16,
+            "data/metaworld",
+            episodes_per_task=3,
+            max_steps=25,
+            image_size=32,
+            seed=7,
+            max_attempts=2,
+            resume=False,
+        )
+
+    def test_cache_command_writes_stacked_goals_and_provenance(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            encoder_checkpoint = root / "vjepa.pt"
+            encoder_checkpoint.touch()
+            pooler_checkpoint = root / "pooler.pt"
+            save_checkpoint(
+                pooler_checkpoint,
+                CrossAttentionPooler(
+                    latent_tokens=2,
+                    model_dim=8,
+                    heads=2,
+                    layers=1,
+                    input_dim=4,
+                ),
+            )
+            args = argparse.Namespace(
+                raw_dir=str(root / "raw"),
+                output=str(root / "cache"),
+                goal_output=str(root / "goals.pt"),
+                encoder_checkpoint=str(encoder_checkpoint),
+                pooler_checkpoint=str(pooler_checkpoint),
+                tasks=["reach-v3"],
+                max_episodes_per_task=2,
+                vjepa_model="base",
+                vjepa_repo="facebookresearch/vjepa2",
+                latent_tokens=2,
+                latent_dim=8,
+                pooler_heads=2,
+                pooler_layers=1,
+                encoder_dtype="float32",
+                batch_size=2,
+                shard_size=1,
+                seed=4,
+                device="cpu",
+            )
+            manifest = CacheManifest(
+                version=1,
+                num_shards=1,
+                num_trajectories=2,
+                latent_tokens=2,
+                latent_dim=8,
+                action_dim=4,
+                dtype="torch.float16",
+            )
+            goals = {"reach-v3": torch.zeros(2, 2, 8)}
+            Path(args.output).mkdir()
+            with (
+                patch(
+                    "worldmodels.vjepa.load_vjepa2_1_backbone",
+                    return_value=TinyBackbone(),
+                ),
+                patch(
+                    "worldmodels.benchmarks.metaworld.build_metaworld_raw_latent_cache",
+                    return_value=manifest,
+                ) as build_cache,
+                patch(
+                    "worldmodels.benchmarks.metaworld.build_metaworld_goal_latents",
+                    return_value=goals,
+                ) as build_goals,
+            ):
+                result = run_cache_metaworld(args)
+            self.assertEqual(result["manifest"]["num_trajectories"], 2)
+            self.assertEqual(result["goal_counts"], {"reach-v3": 2})
+            self.assertTrue(
+                torch.equal(
+                    torch.load(args.goal_output, weights_only=True)["reach-v3"],
+                    goals["reach-v3"],
+                )
+            )
+            metadata = json.loads((Path(args.output) / "extraction.json").read_text())
+            self.assertEqual(metadata["tasks"], ["reach-v3"])
+            self.assertEqual(metadata["pooler_config"]["input_dim"], 4)
+            self.assertEqual(metadata["max_episodes_per_task"], 2)
+            build_cache.assert_called_once()
+            self.assertEqual(build_cache.call_args.args[3], ("reach-v3",))
+            build_goals.assert_called_once()
+
+
+if __name__ == "__main__":
+    unittest.main()

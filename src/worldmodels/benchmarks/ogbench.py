@@ -1,0 +1,456 @@
+from __future__ import annotations
+
+import json
+import math
+import shutil
+import urllib.request
+import zipfile
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from dataclasses import asdict, replace
+from pathlib import Path
+from typing import Any
+
+import torch
+from torch import Tensor
+
+from ..cache import CacheManifest
+from ..data import Trajectory
+from ..evaluation import evaluate_episode, summarize_episodes
+from ..experiments import get_preset
+from ..model import JumpPredictor
+from ..planner import AdaptiveCEMPlanner
+from ..uncertainty import fit_manifold_index_from_cache
+from .common import (
+    GymnasiumLatentEnvironment,
+    build_transition_dataset_cache,
+    iter_transition_dataset_trajectories,
+    rgb_batch_encoder,
+    rgb_observation_encoder,
+)
+
+
+def make_ogbench_env(env_name: str, **kwargs: Any) -> Any:
+    try:
+        from ogbench import make_env_and_datasets as ogbench_make
+    except ImportError as error:
+        raise ImportError("OGBench support requires the optional 'ogbench' package") from error
+    return ogbench_make(env_name, env_only=True, **kwargs)
+
+
+def _write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
+    temporary_path = path.with_suffix(path.suffix + ".tmp")
+    temporary_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    temporary_path.replace(path)
+
+
+def download_ogbench_dataset(
+    dataset_name: str,
+    dataset_dir: str | Path,
+) -> dict[str, Path]:
+    from ogbench.utils import DATASET_URL
+
+    if not dataset_name or Path(dataset_name).name != dataset_name:
+        raise ValueError("dataset-name must be a single OGBench dataset identifier")
+    directory = Path(dataset_dir)
+    directory.mkdir(parents=True, exist_ok=True)
+    paths: dict[str, Path] = {}
+    for split in ("train", "validation"):
+        suffix = "" if split == "train" else "-val"
+        final_path = directory / f"{dataset_name}{suffix}.npz"
+        partial_path = final_path.with_suffix(final_path.suffix + ".partial")
+        if not final_path.is_file():
+            downloaded = partial_path.stat().st_size if partial_path.exists() else 0
+            request = urllib.request.Request(
+                f"{DATASET_URL}/{final_path.name}",
+                headers={"Range": f"bytes={downloaded}-"} if downloaded else {},
+            )
+            with urllib.request.urlopen(request) as response:
+                if downloaded and getattr(response, "status", 200) != 206:
+                    downloaded = 0
+                mode = "ab" if downloaded else "wb"
+                with partial_path.open(mode) as output:
+                    shutil.copyfileobj(response, output, length=8 * 1024 * 1024)
+            partial_path.replace(final_path)
+        paths[split] = final_path
+    return paths
+
+
+def convert_ogbench_npz_to_memmap(
+    source_path: str | Path,
+    output_dir: str | Path,
+) -> dict[str, Any]:
+    import numpy as np
+
+    source = Path(source_path)
+    directory = Path(output_dir)
+    directory.mkdir(parents=True, exist_ok=True)
+    source_stat = source.stat()
+    allowed = {"observations", "actions", "terminals", "qpos", "qvel", "button_states"}
+    specs: dict[str, dict[str, Any]] = {}
+    with zipfile.ZipFile(source) as archive:
+        for member in archive.infolist():
+            key = member.filename.removesuffix(".npy")
+            if key not in allowed or member.is_dir():
+                continue
+            data_offset = 0
+            with archive.open(member) as reader:
+                version = np.lib.format.read_magic(reader)
+                if version == (1, 0):
+                    shape, fortran_order, dtype = np.lib.format.read_array_header_1_0(reader)
+                elif version == (2, 0):
+                    shape, fortran_order, dtype = np.lib.format.read_array_header_2_0(reader)
+                else:
+                    raise ValueError(f"unsupported NPY format version: {version}")
+                data_offset = reader.tell()
+            specs[key] = {
+                "shape": list(shape),
+                "fortran_order": fortran_order,
+                "dtype": dtype.str,
+                "crc32": member.CRC,
+                "data_offset": data_offset,
+            }
+    missing = {"observations", "actions", "terminals"} - set(specs)
+    if missing:
+        raise ValueError(f"OGBench NPZ is missing required arrays: {sorted(missing)}")
+    metadata_path = directory / "dataset.json"
+    metadata: dict[str, Any] = {
+        "source": str(source.resolve()),
+        "source_bytes": source_stat.st_size,
+        "source_mtime_ns": source_stat.st_mtime_ns,
+        "arrays": {},
+        "complete": False,
+    }
+    if metadata_path.is_file():
+        previous = json.loads(metadata_path.read_text(encoding="utf-8"))
+        if (
+            previous.get("source") == metadata["source"]
+            and previous.get("source_bytes") == metadata["source_bytes"]
+            and previous.get("source_mtime_ns") == metadata["source_mtime_ns"]
+            and isinstance(previous.get("arrays"), dict)
+        ):
+            metadata = previous
+    for key, spec in specs.items():
+        final_path = directory / f"{key}.npy"
+        if metadata["arrays"].get(key) == spec and final_path.is_file():
+            continue
+        temporary_path = final_path.with_suffix(".npy.partial")
+        with (
+            zipfile.ZipFile(source) as archive,
+            archive.open(f"{key}.npy") as reader,
+        ):
+            reader.seek(spec["data_offset"])
+            target = np.lib.format.open_memmap(
+                temporary_path,
+                mode="w+",
+                dtype=np.dtype(spec["dtype"]),
+                shape=tuple(spec["shape"]),
+                fortran_order=spec["fortran_order"],
+            )
+            with temporary_path.open("r+b") as output:
+                output.seek(target.offset)
+                shutil.copyfileobj(reader, output, length=1024 * 1024)
+            target.flush()
+            del target
+        temporary_path.replace(final_path)
+        metadata["arrays"][key] = spec
+        metadata["complete"] = False
+        _write_json_atomic(metadata_path, metadata)
+    metadata["complete"] = True
+    _write_json_atomic(metadata_path, metadata)
+    return metadata
+
+
+def prepare_ogbench_dataset(
+    dataset_name: str,
+    dataset_dir: str | Path,
+    memmap_dir: str | Path,
+) -> dict[str, Any]:
+    sources = download_ogbench_dataset(dataset_name, dataset_dir)
+    conversions = {
+        split: convert_ogbench_npz_to_memmap(
+            source,
+            Path(memmap_dir)
+            / (dataset_name if split == "train" else f"{dataset_name}-val"),
+        )
+        for split, source in sources.items()
+    }
+    return {
+        "dataset": dataset_name,
+        "sources": {split: str(path.resolve()) for split, path in sources.items()},
+        "memmaps": {
+            split: str(
+                (
+                    Path(memmap_dir)
+                    / (dataset_name if split == "train" else f"{dataset_name}-val")
+                ).resolve()
+            )
+            for split in sources
+        },
+        "conversions": conversions,
+    }
+
+
+def load_ogbench_memmap_dataset(
+    dataset_dir: str | Path,
+    *,
+    add_info: bool = False,
+) -> Mapping[str, Any]:
+    import numpy as np
+
+    directory = Path(dataset_dir)
+
+    def load_array(name: str, *, required: bool = True) -> Any:
+        path = directory / f"{name}.npy"
+        if not path.exists():
+            if required:
+                raise FileNotFoundError(f"missing memory-mapped dataset array: {path}")
+            return None
+        return np.load(path, mmap_mode="r", allow_pickle=False)
+
+    observations = load_array("observations")
+    actions = load_array("actions")
+    original_terminals = load_array("terminals")
+    if observations.ndim != 4 or actions.ndim != 2:
+        raise ValueError("memory-mapped OGBench arrays have invalid shapes")
+    length = original_terminals.shape[0]
+    if original_terminals.ndim != 1 or observations.shape[0] != length or actions.shape[0] != length:
+        raise ValueError("memory-mapped OGBench arrays must have matching leading dimensions")
+    terminals = np.empty(length, dtype=np.float32)
+    terminals[:-1] = original_terminals[1:]
+    terminals[-1] = 1.0
+    terminals = np.minimum(original_terminals + terminals, 1.0)
+    dataset: dict[str, Any] = {
+        "observations": observations,
+        "actions": actions,
+        "terminals": terminals,
+        "valids": np.logical_not(original_terminals),
+    }
+    if add_info:
+        for name in ("qpos", "qvel", "button_states"):
+            values = load_array(name, required=False)
+            if values is not None:
+                if values.shape[0] != length:
+                    raise ValueError(f"{name} must align with memory-mapped OGBench transitions")
+                dataset[name] = values
+    return dataset
+
+
+def make_env_and_datasets(
+    env_name: str,
+    *,
+    compact_dataset: bool = True,
+    **kwargs: Any,
+) -> tuple[Any, Mapping[str, Any], Mapping[str, Any]]:
+    try:
+        from ogbench import make_env_and_datasets as ogbench_make
+    except ImportError as error:
+        raise ImportError("OGBench support requires the optional 'ogbench' package") from error
+    return ogbench_make(
+        env_name,
+        compact_dataset=compact_dataset,
+        **kwargs,
+    )
+
+
+def iter_ogbench_dataset_trajectories(
+    dataset: Mapping[str, Any],
+    encoder: Callable[[Tensor], Tensor],
+    *,
+    goal_observations: Sequence[Any] | None = None,
+    goal_encoder: Callable[[Tensor], Tensor] | None = None,
+    batch_size: int = 64,
+    max_trajectories: int | None = None,
+    skip_trajectories: int = 0,
+) -> Iterator[Trajectory]:
+    return iter_transition_dataset_trajectories(
+        dataset,
+        rgb_batch_encoder(encoder),
+        goal_observations=goal_observations,
+        goal_encoder=None if goal_encoder is None else rgb_batch_encoder(goal_encoder),
+        batch_size=batch_size,
+        max_trajectories=max_trajectories,
+        skip_trajectories=skip_trajectories,
+    )
+
+
+def ogbench_dataset_trajectories(
+    dataset: Mapping[str, Any],
+    encoder: Callable[[Tensor], Tensor],
+    *,
+    goal_observations: Sequence[Any] | None = None,
+    goal_encoder: Callable[[Tensor], Tensor] | None = None,
+    batch_size: int = 64,
+    max_trajectories: int | None = None,
+    skip_trajectories: int = 0,
+) -> list[Trajectory]:
+    return list(
+        iter_ogbench_dataset_trajectories(
+            dataset,
+            encoder,
+            goal_observations=goal_observations,
+            goal_encoder=goal_encoder,
+            batch_size=batch_size,
+            max_trajectories=max_trajectories,
+            skip_trajectories=skip_trajectories,
+        )
+    )
+
+
+def build_ogbench_latent_cache(
+    dataset: Mapping[str, Any],
+    encoder: Callable[[Tensor], Tensor],
+    cache_dir: str | Path,
+    *,
+    goal_observations: Sequence[Any] | None = None,
+    goal_encoder: Callable[[Tensor], Tensor] | None = None,
+    batch_size: int = 64,
+    shard_size: int = 64,
+    latent_dtype: torch.dtype = torch.float16,
+    max_trajectories: int | None = None,
+    skip_trajectories: int = 0,
+    resume: bool = False,
+) -> CacheManifest:
+    return build_transition_dataset_cache(
+        dataset,
+        rgb_batch_encoder(encoder),
+        cache_dir,
+        goal_observations=goal_observations,
+        goal_encoder=None if goal_encoder is None else rgb_batch_encoder(goal_encoder),
+        batch_size=batch_size,
+        shard_size=shard_size,
+        latent_dtype=latent_dtype,
+        max_trajectories=max_trajectories,
+        skip_trajectories=skip_trajectories,
+        resume=resume,
+    )
+
+
+class OGBenchLatentEnvironment(GymnasiumLatentEnvironment):
+    def __init__(
+        self,
+        env: Any,
+        encoder: Callable[[Tensor], Tensor],
+        render_goal: bool = True,
+        stop_on_success: bool = True,
+    ) -> None:
+        super().__init__(
+            env,
+            rgb_observation_encoder(encoder),
+            stop_on_success=stop_on_success,
+        )
+        self.render_goal = render_goal
+        self._goal_latents: dict[int, Tensor] = {}
+
+    def reset(
+        self,
+        seed: int | None = None,
+        task_id: int = 0,
+        goal_latent: Tensor | None = None,
+    ) -> tuple[Tensor, Tensor]:
+        observation, info = self.env.reset(
+            seed=seed,
+            options={"task_id": task_id, "render_goal": self.render_goal},
+        )
+        initial_latent = self._encode(observation)
+        if goal_latent is not None:
+            goal = torch.as_tensor(goal_latent)
+        elif task_id in self._goal_latents:
+            goal = self._goal_latents[task_id]
+        else:
+            if "goal" not in info:
+                raise ValueError("OGBench reset info must contain a goal observation")
+            goal = self._encode(info["goal"])
+            self._goal_latents[task_id] = goal
+        if goal.shape != initial_latent.shape:
+            raise ValueError("goal latent must match the observation latent shape")
+        return initial_latent, goal
+
+
+def evaluate_ogbench(
+    model: JumpPredictor,
+    encoder: Callable[[Tensor], Tensor],
+    env_name: str,
+    *,
+    reference_cache: str | Path | None = None,
+    preset_name: str = "adaptive_dual",
+    planner_overrides: dict[str, Any] | None = None,
+    stop_threshold: float | None = None,
+    episodes: int = 10,
+    max_steps: int = 50,
+    seed: int = 0,
+    device: str | torch.device = "cpu",
+    task_ids: Sequence[int] = (1,),
+    max_reference_states: int = 10_000,
+    env_factory: Callable[..., Any] | None = None,
+) -> dict[str, Any]:
+    if episodes < 1 or max_steps < 1:
+        raise ValueError("episodes and max-steps must be positive")
+    if not task_ids:
+        raise ValueError("at least one OGBench task id is required")
+    preset = get_preset(preset_name, planner_overrides=planner_overrides)
+    if preset.use_manifold and reference_cache is None:
+        raise ValueError("this preset requires a reference cache for manifold drift")
+    planner_config = preset.planner
+    if stop_threshold is not None:
+        planner_config = replace(planner_config, stop_threshold=stop_threshold)
+    model.to(device)
+    manifold_index = (
+        fit_manifold_index_from_cache(
+            reference_cache,
+            max_reference_states=max_reference_states,
+            seed=seed,
+            device=device,
+        )
+        if preset.use_manifold
+        else None
+    )
+    planner = AdaptiveCEMPlanner(
+        model,
+        action_dim=model.config.action_dim,
+        max_horizon=model.config.max_horizon,
+        config=planner_config,
+        manifold_index=manifold_index,
+    )
+    env = (env_factory or make_ogbench_env)(env_name)
+    latent_environment = OGBenchLatentEnvironment(env, encoder)
+    generator = torch.Generator(device=device).manual_seed(seed + 1000)
+    results = []
+    try:
+        for episode_index in range(episodes):
+            task_id = task_ids[episode_index % len(task_ids)]
+            initial_latent, goal_latent = latent_environment.reset(
+                seed=seed + episode_index,
+                task_id=task_id,
+            )
+            results.append(
+                evaluate_episode(
+                    planner,
+                    initial_latent,
+                    goal_latent,
+                    latent_environment.step,
+                    max_steps=max_steps,
+                    generator=generator,
+                )
+            )
+    finally:
+        latent_environment.close()
+    planner_report = asdict(planner_config)
+    infinite_threshold = math.isinf(planner_config.stop_threshold)
+    if infinite_threshold:
+        planner_report["stop_threshold"] = None
+    return {
+        "env_name": env_name,
+        "preset": preset_name,
+        "use_manifold": preset.use_manifold,
+        "planner_config": planner_report,
+        "stop_threshold_is_infinite": infinite_threshold,
+        "episodes": episodes,
+        "max_steps": max_steps,
+        "seed": seed,
+        "task_ids": list(task_ids),
+        "reference_cache": (
+            str(Path(reference_cache).resolve()) if reference_cache is not None else None
+        ),
+        "summary": summarize_episodes(results),
+        "results": [asdict(result) for result in results],
+    }

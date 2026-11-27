@@ -1,0 +1,456 @@
+import argparse
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import torch
+from torch import nn
+
+from worldmodels.__main__ import (
+    run_eval_ogbench,
+    run_eval_ogbench_curve,
+    run_sweep,
+)
+from worldmodels.benchmarks.ogbench import evaluate_ogbench
+from worldmodels.checkpoint import save_checkpoint
+from worldmodels.config import ModelConfig
+from worldmodels.model import JumpPredictor
+
+
+class TinyLatentEncoder(nn.Module):
+    def forward(self, images: torch.Tensor) -> torch.Tensor:
+        values = images.float().mean(dim=(1, 2, 3))
+        return values[:, None, None].expand(-1, 2, 4)
+
+
+class TinyOGBenchEnvironment:
+    def __init__(self) -> None:
+        self.closed = False
+        self.task_ids = []
+
+    def reset(self, *, seed: int, options: dict) -> tuple[torch.Tensor, dict]:
+        self.task_ids.append(options["task_id"])
+        observation = torch.zeros(8, 8, 3, dtype=torch.uint8)
+        return observation, {"goal": observation.clone()}
+
+    def step(self, action) -> tuple[torch.Tensor, float, bool, bool, dict]:
+        observation = torch.zeros(8, 8, 3, dtype=torch.uint8)
+        return observation, 1.0, False, False, {"success": True}
+
+    def close(self) -> None:
+        self.closed = True
+
+
+class OGBenchEvaluationTests(unittest.TestCase):
+    def test_closed_loop_evaluation_reports_seeded_task_results(self) -> None:
+        config = ModelConfig(
+            latent_tokens=2,
+            latent_dim=4,
+            action_dim=2,
+            max_horizon=2,
+            model_dim=8,
+            action_heads=2,
+            action_layers=1,
+            predictor_layers=1,
+        )
+        model = JumpPredictor(config)
+        environment = TinyOGBenchEnvironment()
+        report = evaluate_ogbench(
+            model,
+            TinyLatentEncoder(),
+            "visual-cube-single-play-v0",
+            preset_name="one_step_mpc_5",
+            planner_overrides={
+                "candidates": 4,
+                "iterations": 1,
+                "elites": 2,
+                "execute_steps": 1,
+                "min_trusted_steps": 0,
+                "uncertainty_penalty": 0.0,
+            },
+            episodes=3,
+            max_steps=5,
+            seed=7,
+            task_ids=(0, 1),
+            env_factory=lambda name: environment,
+        )
+        self.assertTrue(environment.closed)
+        self.assertEqual(environment.task_ids, [0, 1, 0])
+        self.assertEqual(report["summary"]["success_rate"], 1.0)
+        self.assertEqual(len(report["results"]), 3)
+        self.assertEqual(report["summary"]["planning_calls"], 1.0)
+        self.assertEqual(report["planner_config"]["stop_threshold"], None)
+        self.assertTrue(report["stop_threshold_is_infinite"])
+
+    def test_manifold_preset_requires_reference_cache(self) -> None:
+        config = ModelConfig(
+            latent_tokens=2,
+            latent_dim=4,
+            action_dim=2,
+            max_horizon=2,
+            model_dim=8,
+            action_heads=2,
+            action_layers=1,
+            predictor_layers=1,
+        )
+        with self.assertRaisesRegex(ValueError, "requires a reference cache"):
+            evaluate_ogbench(
+                JumpPredictor(config),
+                TinyLatentEncoder(),
+                "visual-cube-single-play-v0",
+                preset_name="adaptive_dual",
+            )
+
+    def test_eval_command_loads_checkpoint_and_writes_report(self) -> None:
+        config = ModelConfig(
+            latent_tokens=2,
+            latent_dim=4,
+            action_dim=2,
+            max_horizon=2,
+            model_dim=8,
+            action_heads=2,
+            action_layers=1,
+            predictor_layers=1,
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            checkpoint = root / "predictor.pt"
+            encoder_checkpoint = root / "vjepa.pt"
+            pooler_checkpoint = root / "pooler.pt"
+            output = root / "report.json"
+            save_checkpoint(
+                checkpoint,
+                JumpPredictor(config),
+                metadata={"model_config": config.__dict__},
+            )
+            encoder_checkpoint.touch()
+            pooler_checkpoint.touch()
+            args = argparse.Namespace(
+                checkpoint=str(checkpoint),
+                encoder_checkpoint=str(encoder_checkpoint),
+                pooler_checkpoint=str(pooler_checkpoint),
+                env="visual-cube-single-play-v0",
+                reference_cache=None,
+                preset="adaptive_aleatoric",
+                output=str(output),
+                episodes=1,
+                max_steps=2,
+                task_ids=[0],
+                candidates=4,
+                iterations=1,
+                elites=2,
+                execute_steps=1,
+                uncertainty_penalty=0.0,
+                min_trusted_steps=0,
+                stop_threshold=None,
+                max_reference_states=8,
+                vjepa_model="large",
+                vjepa_repo="facebookresearch/vjepa2",
+                pooler_heads=2,
+                pooler_layers=1,
+                encoder_dtype="float32",
+                seed=3,
+                device="cpu",
+            )
+            fake_report = {
+                "preset": "adaptive_aleatoric",
+                "summary": {"success_rate": 1.0},
+                "results": [],
+            }
+            with (
+                patch(
+                    "worldmodels.vjepa.load_vjepa2_1_latent_encoder",
+                    return_value=TinyLatentEncoder(),
+                ),
+                patch(
+                    "worldmodels.benchmarks.ogbench.evaluate_ogbench",
+                    return_value=fake_report,
+                ),
+            ):
+                result = run_eval_ogbench(args)
+            self.assertEqual(result["summary"]["success_rate"], 1.0)
+            self.assertTrue(output.is_file())
+            self.assertEqual(
+                json.loads(output.read_text())["preset"],
+                "adaptive_aleatoric",
+            )
+
+    def test_horizon_curve_uses_requested_schedules_and_checks_exit_gate(self) -> None:
+        config = ModelConfig(
+            latent_tokens=2,
+            latent_dim=4,
+            action_dim=2,
+            max_horizon=2,
+            model_dim=8,
+            action_heads=2,
+            action_layers=1,
+            predictor_layers=1,
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            checkpoint = root / "predictor.pt"
+            save_checkpoint(
+                checkpoint,
+                JumpPredictor(config),
+                metadata={"model_config": config.__dict__},
+            )
+            output = root / "curve.json"
+            args = argparse.Namespace(
+                checkpoint=str(checkpoint),
+                encoder_checkpoint=str(root / "vjepa.pt"),
+                pooler_checkpoint=str(root / "pooler.pt"),
+                env="visual-cube-single-play-v0",
+                reference_cache=None,
+                output=str(output),
+                episodes=2,
+                max_steps=5,
+                task_ids=[0],
+                lookaheads=[20, 5],
+                candidates=4,
+                iterations=1,
+                elites=2,
+                execute_steps=1,
+                uncertainty_penalty=0.0,
+                min_trusted_steps=0,
+                max_reference_states=8,
+                vjepa_model="base",
+                vjepa_repo="facebookresearch/vjepa2",
+                pooler_heads=2,
+                pooler_layers=1,
+                encoder_dtype="float32",
+                seed=3,
+                device="cpu",
+            )
+
+            def fake_evaluation(*args, planner_overrides, **kwargs):
+                lookahead = len(planner_overrides["coarse_schedule"])
+                success_rate = 0.8 if lookahead == 5 else 0.2
+                return {
+                    "summary": {
+                        "success_rate": success_rate,
+                        "mean_planning_ms": 1.0,
+                        "mean_forward_passes": float(lookahead),
+                        "mean_candidate_evaluations": float(
+                            lookahead * planner_overrides["candidates"]
+                        ),
+                    },
+                    "results": [],
+                }
+
+            with (
+                patch(
+                    "worldmodels.vjepa.load_vjepa2_1_latent_encoder",
+                    return_value=TinyLatentEncoder(),
+                ),
+                patch(
+                    "worldmodels.benchmarks.ogbench.evaluate_ogbench",
+                    side_effect=fake_evaluation,
+                ) as evaluate,
+            ):
+                result = run_eval_ogbench_curve(args)
+            self.assertEqual(result["lookaheads"], [5, 20])
+            self.assertTrue(result["horizon_collapse_gate"]["passed"])
+            self.assertEqual(evaluate.call_count, 2)
+            for call, lookahead in zip(evaluate.call_args_list, (5, 20)):
+                overrides = call.kwargs["planner_overrides"]
+                self.assertEqual(overrides["coarse_schedule"], (1,) * lookahead)
+                self.assertEqual(overrides["fine_schedule"], (1,) * lookahead)
+                self.assertEqual(overrides["candidates"], 4)
+            self.assertTrue(output.is_file())
+
+
+class SweepCommandTests(unittest.TestCase):
+    def make_args(self, root: Path, benchmark: str) -> argparse.Namespace:
+        checkpoint = root / "predictor.pt"
+        encoder_checkpoint = root / "vjepa.pt"
+        pooler_checkpoint = root / "pooler.pt"
+        checkpoint.touch()
+        encoder_checkpoint.touch()
+        pooler_checkpoint.touch()
+        goal_file = root / "goals.pt"
+        goal_file.touch()
+        return argparse.Namespace(
+            benchmark=benchmark,
+            checkpoint=str(checkpoint),
+            encoder_checkpoint=str(encoder_checkpoint),
+            pooler_checkpoint=str(pooler_checkpoint),
+            env="visual-cube-single-play-v0",
+            tasks=["reach-v3"],
+            goal_latents=str(goal_file),
+            reference_cache=None,
+            presets=["adaptive_aleatoric"],
+            seeds=[0, 1, 2, 3, 4],
+            output=str(root / "sweep.json"),
+            episodes=2,
+            max_steps=5,
+            task_ids=[0],
+            candidates=4,
+            iterations=1,
+            elites=2,
+            execute_steps=1,
+            uncertainty_penalty=0.0,
+            min_trusted_steps=0,
+            stop_threshold=None,
+            measure_flops=False,
+            max_reference_states=8,
+            vjepa_model="base",
+            vjepa_repo="facebookresearch/vjepa2",
+            pooler_heads=2,
+            pooler_layers=1,
+            encoder_dtype="float32",
+            device="cpu",
+        )
+
+    def test_ogbench_five_seed_sweep_checkpoints_and_resumes(self) -> None:
+        config = ModelConfig(
+            latent_tokens=2,
+            latent_dim=4,
+            action_dim=2,
+            max_horizon=2,
+            model_dim=8,
+            action_heads=2,
+            action_layers=1,
+            predictor_layers=1,
+        )
+        model = JumpPredictor(config)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            args = self.make_args(root, "ogbench")
+
+            def fake_evaluation(*call_args, **kwargs):
+                seed = kwargs["seed"]
+                if seed:
+                    saved = json.loads(Path(args.output).read_text())
+                    self.assertEqual(len(saved["runs"]), seed)
+                return {
+                    "preset": kwargs["preset_name"],
+                    "summary": {
+                        "success_rate": seed / 10.0,
+                        "mean_planning_ms": float(seed + 1),
+                        "mean_forward_passes": 5.0,
+                        "mean_candidate_evaluations": 20.0,
+                    },
+                    "results": [],
+                }
+
+            with (
+                patch(
+                    "worldmodels.__main__._load_evaluation_model",
+                    return_value=(config, model, torch.device("cpu")),
+                ) as load_model,
+                patch(
+                    "worldmodels.__main__._load_evaluation_encoder",
+                    return_value=TinyLatentEncoder(),
+                ) as load_encoder,
+                patch(
+                    "worldmodels.benchmarks.ogbench.evaluate_ogbench",
+                    side_effect=fake_evaluation,
+                ) as evaluate,
+            ):
+                result = run_sweep(args)
+                self.assertEqual(evaluate.call_count, 5)
+                self.assertEqual(load_model.call_count, 1)
+                self.assertEqual(load_encoder.call_count, 1)
+                self.assertEqual(
+                    [call.kwargs["seed"] for call in evaluate.call_args_list],
+                    [0, 1, 2, 3, 4],
+                )
+                evaluate.reset_mock()
+                load_model.reset_mock()
+                load_encoder.reset_mock()
+                resumed = run_sweep(args)
+                evaluate.assert_not_called()
+                load_model.assert_not_called()
+                load_encoder.assert_not_called()
+
+            self.assertEqual(len(result["runs"]), 5)
+            self.assertEqual(resumed["summary"], result["summary"])
+            metrics = result["summary"]["adaptive_aleatoric"]
+            self.assertEqual(metrics["seed_count"], 5)
+            self.assertAlmostEqual(metrics["success_rate"]["mean"], 0.2)
+            self.assertAlmostEqual(metrics["success_rate"]["std"], 0.02**0.5)
+            self.assertEqual(metrics["mean_forward_passes"]["mean"], 5.0)
+            self.assertTrue(
+                all(run["evaluation_wall_seconds"] >= 0 for run in result["runs"])
+            )
+            args.max_steps = 6
+            with self.assertRaisesRegex(ValueError, "signature does not match"):
+                run_sweep(args)
+
+    def test_metaworld_sweep_dispatches_tasks_and_goal_file(self) -> None:
+        config = ModelConfig(
+            latent_tokens=2,
+            latent_dim=4,
+            action_dim=2,
+            max_horizon=2,
+            model_dim=8,
+            action_heads=2,
+            action_layers=1,
+            predictor_layers=1,
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            args = self.make_args(Path(directory), "metaworld")
+            args.seeds = [3]
+            args.measure_flops = True
+            report = {
+                "summary": {
+                    "success_rate": 1.0,
+                    "mean_planning_ms": 2.0,
+                    "mean_forward_passes": 3.0,
+                    "mean_candidate_evaluations": 12.0,
+                },
+                "results": [],
+            }
+
+            def fake_metaworld_evaluation(*call_args, **kwargs):
+                model = call_args[0]
+                model(
+                    torch.zeros(1, 2, 4),
+                    torch.zeros(1, 2, 2),
+                    torch.ones(1, 2, dtype=torch.bool),
+                    torch.ones(1, dtype=torch.long),
+                )
+                return report
+
+            with (
+                patch(
+                    "worldmodels.__main__._load_evaluation_model",
+                    return_value=(
+                        config,
+                        JumpPredictor(config),
+                        torch.device("cpu"),
+                    ),
+                ),
+                patch(
+                    "worldmodels.__main__._load_evaluation_encoder",
+                    return_value=TinyLatentEncoder(),
+                ),
+                patch(
+                    "worldmodels.benchmarks.metaworld.evaluate_metaworld",
+                    side_effect=fake_metaworld_evaluation,
+                ) as evaluate,
+                patch("worldmodels.benchmarks.ogbench.evaluate_ogbench") as ogbench,
+            ):
+                result = run_sweep(args)
+            ogbench.assert_not_called()
+            evaluate.assert_called_once()
+            self.assertEqual(evaluate.call_args.args[2], ["reach-v3"])
+            self.assertEqual(evaluate.call_args.args[3], args.goal_latents)
+            self.assertEqual(evaluate.call_args.kwargs["seed"], 3)
+            self.assertEqual(result["signature"]["benchmark"], "metaworld")
+            self.assertEqual(result["summary"]["adaptive_aleatoric"]["seed_count"], 1)
+            self.assertGreater(result["runs"][0]["total_flops"], 0)
+            self.assertEqual(
+                result["runs"][0]["flops_per_episode"],
+                result["runs"][0]["total_flops"] / args.episodes,
+            )
+            self.assertGreater(
+                result["summary"]["adaptive_aleatoric"]["total_flops"]["mean"],
+                0,
+            )
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,694 @@
+from __future__ import annotations
+
+import json
+import math
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from dataclasses import asdict, replace
+from importlib import import_module
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import torch
+from torch import Tensor
+
+from ..cache import CacheManifest, load_cache_manifest, save_trajectory_cache
+from ..data import Trajectory
+from ..evaluation import evaluate_episode, summarize_episodes
+from ..experiments import get_preset
+from ..model import JumpPredictor
+from ..planner import AdaptiveCEMPlanner
+from ..uncertainty import fit_manifold_index_from_cache
+from .common import (
+    GymnasiumLatentEnvironment,
+    build_transition_dataset_cache,
+    encode_observations,
+    iter_transition_dataset_trajectories,
+    rgb_batch_encoder,
+    rgb_observation_encoder,
+    state_observation_encoder,
+)
+
+METAWORLD_TRAIN13: tuple[str, ...] = (
+    "assembly-v3",
+    "button-press-topdown-v3",
+    "coffee-button-v3",
+    "dial-turn-v3",
+    "door-close-v3",
+    "door-open-v3",
+    "drawer-close-v3",
+    "drawer-open-v3",
+    "faucet-open-v3",
+    "handle-press-v3",
+    "pick-place-v3",
+    "plate-slide-v3",
+    "reach-v3",
+)
+METAWORLD_HELDOUT3: tuple[str, ...] = (
+    "window-open-v3",
+    "handle-pull-v3",
+    "push-v3",
+)
+METAWORLD_CUSTOM16: tuple[str, ...] = METAWORLD_TRAIN13 + METAWORLD_HELDOUT3
+METAWORLD_DIAGNOSTIC4: tuple[str, ...] = (
+    "door-open-v3",
+    "door-close-v3",
+    "drawer-open-v3",
+    "drawer-close-v3",
+)
+
+
+def _gym() -> Any:
+    try:
+        gym = import_module("gymnasium")
+        import_module("metaworld")
+    except ImportError as error:
+        raise ImportError(
+            "Meta-World support requires 'gymnasium' and the optional 'metaworld' package"
+        ) from error
+    return gym
+
+
+def make_metaworld_env(
+    task_name: str,
+    *,
+    seed: int | None = None,
+    **kwargs: Any,
+) -> Any:
+    options = {
+        "render_mode": "rgb_array",
+        "terminate_on_success": True,
+    }
+    options.update(kwargs)
+    return _gym().make(
+        "Meta-World/MT1",
+        env_name=task_name,
+        seed=seed,
+        **options,
+    )
+
+
+def make_metaworld_task_envs(
+    task_names: Sequence[str],
+    *,
+    seed: int | None = None,
+    **kwargs: Any,
+) -> list[Any]:
+    return [
+        make_metaworld_env(task_name, seed=None if seed is None else seed + index, **kwargs)
+        for index, task_name in enumerate(task_names)
+    ]
+
+
+def make_metaworld_mt10_env(**kwargs: Any) -> Any:
+    options = {
+        "render_mode": "rgb_array",
+        "terminate_on_success": True,
+    }
+    options.update(kwargs)
+    return _gym().make("Meta-World/MT10", **options)
+
+
+def _validate_custom16(task_names: Sequence[str]) -> tuple[str, ...]:
+    names = tuple(task_names)
+    if len(names) != 16 or len(set(names)) != 16:
+        raise ValueError("a custom Meta-World 16-task suite requires 16 unique tasks")
+    if any(not name.endswith("-v3") for name in names):
+        raise ValueError("Meta-World task names must use the V3 API and end in '-v3'")
+    return names
+
+
+def make_metaworld_custom16_envs(
+    task_names: Sequence[str],
+    *,
+    seed: int | None = None,
+    **kwargs: Any,
+) -> list[Any]:
+    names = _validate_custom16(task_names)
+    return make_metaworld_task_envs(names, seed=seed, **kwargs)
+
+
+def make_metaworld_custom16_vector_env(
+    task_names: Sequence[str],
+    *,
+    seed: int | None = None,
+    **kwargs: Any,
+) -> Any:
+    names = _validate_custom16(task_names)
+    options = {
+        "use_one_hot": True,
+        "render_mode": "rgb_array",
+        "terminate_on_success": True,
+    }
+    options.update(kwargs)
+    return _gym().make(
+        "Meta-World/custom-mt-envs",
+        envs_list=list(names),
+        seed=seed,
+        **options,
+    )
+
+
+def make_metaworld_policy(task_name: str) -> Any:
+    try:
+        from metaworld.policies import ENV_POLICY_MAP
+    except ImportError as error:
+        raise ImportError(
+            "Meta-World expert data generation requires the optional 'metaworld' package"
+        ) from error
+    if task_name not in ENV_POLICY_MAP:
+        raise ValueError(f"no official Meta-World expert policy for task '{task_name}'")
+    return ENV_POLICY_MAP[task_name]()
+
+
+def _resize_render(frame: Any, image_size: int) -> np.ndarray:
+    values = np.ascontiguousarray(frame)
+    if values.ndim != 3 or values.shape[-1] != 3:
+        raise ValueError("Meta-World render() must return an RGB image")
+    if values.shape[0] != image_size or values.shape[1] != image_size:
+        images = torch.from_numpy(values).permute(2, 0, 1).unsqueeze(0).float()
+        images = torch.nn.functional.interpolate(
+            images,
+            size=(image_size, image_size),
+            mode="bilinear",
+            align_corners=False,
+            antialias=True,
+        )
+        values = images[0].permute(1, 2, 0).round().clamp(0, 255).to(torch.uint8).numpy()
+    return values
+
+
+def collect_metaworld_expert_episode(
+    env: Any,
+    policy: Any,
+    *,
+    seed: int,
+    max_steps: int = 200,
+    image_size: int = 256,
+) -> dict[str, Any]:
+    if max_steps < 1 or image_size < 1:
+        raise ValueError("max-steps and image-size must be positive")
+    observation, _ = env.reset(seed=seed)
+    frame = env.render()
+    if frame is None:
+        raise ValueError("Meta-World render() returned no image; use render_mode='rgb_array'")
+    frames = [_resize_render(frame, image_size)]
+    state_observations = [np.asarray(observation, dtype=np.float32)]
+    actions = []
+    rewards = []
+    successes = []
+    success = False
+    for _ in range(max_steps):
+        action = np.asarray(policy.get_action(observation), dtype=np.float32)
+        observation, reward, terminated, truncated, info = env.step(action)
+        actions.append(action)
+        rewards.append(float(reward))
+        success = bool(info.get("success", False))
+        successes.append(success)
+        state_observations.append(np.asarray(observation, dtype=np.float32))
+        frame = env.render()
+        if frame is None:
+            raise ValueError(
+                "Meta-World render() returned no image; use render_mode='rgb_array'"
+            )
+        frames.append(_resize_render(frame, image_size))
+        if terminated or truncated or success:
+            break
+    return {
+        "observations": np.stack(frames),
+        "state_observations": np.stack(state_observations),
+        "actions": np.asarray(actions, dtype=np.float32).reshape(-1, np.asarray(actions).shape[-1]),
+        "rewards": np.asarray(rewards, dtype=np.float32),
+        "successes": np.asarray(successes, dtype=bool),
+        "success": np.asarray(success),
+        "seed": np.asarray(seed),
+    }
+
+
+def generate_metaworld_expert_data(
+    task_names: Sequence[str],
+    output_dir: str | Path,
+    *,
+    episodes_per_task: int = 50,
+    max_steps: int = 200,
+    image_size: int = 256,
+    seed: int = 0,
+    max_attempts: int = 5,
+    env_factory: Callable[..., Any] | None = None,
+    resume: bool = False,
+) -> dict[str, Any]:
+    if episodes_per_task < 1 or max_attempts < 1:
+        raise ValueError("episodes-per-task and max-attempts must be positive")
+    tasks = tuple(task_names)
+    if not tasks or len(set(tasks)) != len(tasks):
+        raise ValueError("at least one unique Meta-World task is required")
+    root = Path(output_dir)
+    index_path = root / "index.json"
+    index: list[dict[str, Any]] = []
+    completed: set[tuple[str, int]] = set()
+    if root.exists() and any(root.iterdir()):
+        if not resume:
+            raise FileExistsError(f"Meta-World data directory is not empty: {root}")
+        if index_path.is_file():
+            index = json.loads(index_path.read_text(encoding="utf-8"))
+        for item in index:
+            key = (item["task"], int(item["episode"]))
+            if key in completed or not bool(item["success"]):
+                raise ValueError("existing Meta-World index contains invalid episodes")
+            if not (root / item["path"]).is_file():
+                raise ValueError("existing Meta-World index references a missing episode")
+            completed.add(key)
+    root.mkdir(parents=True, exist_ok=True)
+    factory = env_factory or make_metaworld_env
+    for task in tasks:
+        task_dir = root / task
+        task_dir.mkdir(exist_ok=True)
+        policy = make_metaworld_policy(task)
+        for episode_index in range(episodes_per_task):
+            if (task, episode_index) in completed:
+                continue
+            payload = None
+            actual_seed = seed + episode_index
+            for attempt in range(max_attempts):
+                actual_seed = seed + episode_index + attempt * 1_000_000
+                env = factory(task, seed=actual_seed)
+                try:
+                    candidate = collect_metaworld_expert_episode(
+                        env,
+                        policy,
+                        seed=actual_seed,
+                        max_steps=max_steps,
+                        image_size=image_size,
+                    )
+                finally:
+                    env.close()
+                payload = candidate
+                if bool(candidate["success"]):
+                    break
+            if payload is None or not bool(payload["success"]):
+                raise RuntimeError(
+                    f"failed to collect a successful Meta-World episode for task {task}"
+                )
+            relative_path = Path(task) / f"episode_{episode_index:04d}.npz"
+            destination = root / relative_path
+            temporary = destination.with_suffix(".npz.tmp")
+            with temporary.open("wb") as handle:
+                np.savez_compressed(handle, **payload)
+            temporary.replace(destination)
+            index.append(
+                {
+                    "task": task,
+                    "episode": episode_index,
+                    "path": str(relative_path),
+                    "seed": actual_seed,
+                    "steps": int(payload["actions"].shape[0]),
+                    "success": bool(payload["success"]),
+                }
+            )
+            completed.add((task, episode_index))
+            index_path = root / "index.json"
+            temporary_index = index_path.with_suffix(".json.tmp")
+            temporary_index.write_text(json.dumps(index, indent=2), encoding="utf-8")
+            temporary_index.replace(index_path)
+    return {
+        "tasks": list(tasks),
+        "episodes_per_task": episodes_per_task,
+        "episodes": len(index),
+        "successful_episodes": sum(item["success"] for item in index),
+        "max_steps": max_steps,
+        "image_size": image_size,
+        "seed": seed,
+        "resume": resume,
+        "index": str((root / "index.json").resolve()),
+    }
+
+
+def iter_metaworld_raw_trajectories(
+    raw_dir: str | Path,
+    encoder: Callable[[Tensor], Tensor],
+    task_names: Sequence[str],
+    *,
+    batch_size: int = 64,
+    max_episodes_per_task: int | None = None,
+    skip_trajectories: int = 0,
+) -> Iterator[Trajectory]:
+    if max_episodes_per_task is not None and max_episodes_per_task < 1:
+        raise ValueError("max-episodes-per-task must be positive")
+    if skip_trajectories < 0:
+        raise ValueError("skip-trajectories must be nonnegative")
+    root = Path(raw_dir)
+    batch_encoder = rgb_batch_encoder(encoder)
+    for task in task_names:
+        task_dir = root / task
+        if not task_dir.is_dir():
+            raise FileNotFoundError(f"missing Meta-World raw task directory: {task_dir}")
+        paths = sorted(task_dir.glob("episode_*.npz"))
+        if max_episodes_per_task is not None:
+            paths = paths[:max_episodes_per_task]
+        for path in paths:
+            with np.load(path, allow_pickle=False) as payload:
+                if not bool(payload["success"]):
+                    continue
+                if skip_trajectories:
+                    skip_trajectories -= 1
+                    continue
+                observations = payload["observations"]
+                actions = torch.as_tensor(payload["actions"], dtype=torch.float32)
+            latents = encode_observations(observations, batch_encoder, batch_size)
+            goal = encode_observations(observations[-1:], batch_encoder, batch_size)[0]
+            actions = torch.cat((actions, torch.zeros_like(actions[-1:])), dim=0)
+            yield Trajectory(
+                latents=latents,
+                actions=actions,
+                valids=torch.ones(latents.shape[0], dtype=torch.bool),
+                goals=goal,
+            )
+
+
+def build_metaworld_raw_latent_cache(
+    raw_dir: str | Path,
+    encoder: Callable[[Tensor], Tensor],
+    cache_dir: str | Path,
+    task_names: Sequence[str],
+    *,
+    batch_size: int = 64,
+    shard_size: int = 64,
+    max_episodes_per_task: int | None = None,
+    latent_dtype: torch.dtype = torch.float16,
+    skip_trajectories: int = 0,
+    resume: bool = False,
+) -> CacheManifest:
+    cache_path = Path(cache_dir)
+    if resume and cache_path.exists() and any(cache_path.iterdir()):
+        skip_trajectories = max(
+            skip_trajectories,
+            load_cache_manifest(cache_path).num_trajectories,
+        )
+    return save_trajectory_cache(
+        iter_metaworld_raw_trajectories(
+            raw_dir,
+            encoder,
+            task_names,
+            batch_size=batch_size,
+            max_episodes_per_task=max_episodes_per_task,
+            skip_trajectories=skip_trajectories,
+        ),
+        cache_path,
+        shard_size=shard_size,
+        latent_dtype=latent_dtype,
+        resume=resume,
+    )
+
+
+def build_metaworld_goal_latents(
+    raw_dir: str | Path,
+    encoder: Callable[[Tensor], Tensor],
+    task_names: Sequence[str],
+    *,
+    batch_size: int = 64,
+    max_episodes_per_task: int | None = None,
+) -> dict[str, Tensor]:
+    if max_episodes_per_task is not None and max_episodes_per_task < 1:
+        raise ValueError("max-episodes-per-task must be positive")
+    root = Path(raw_dir)
+    batch_encoder = rgb_batch_encoder(encoder)
+    goals = {}
+    for task in task_names:
+        frames = []
+        paths = sorted((root / task).glob("episode_*.npz"))
+        if max_episodes_per_task is not None:
+            paths = paths[:max_episodes_per_task]
+        for path in paths:
+            with np.load(path, allow_pickle=False) as payload:
+                if bool(payload["success"]):
+                    frames.append(payload["observations"][-1])
+        if not frames:
+            raise ValueError(f"no successful goal episodes for Meta-World task {task}")
+        goals[task] = encode_observations(np.stack(frames), batch_encoder, batch_size)
+    return goals
+
+
+def iter_metaworld_dataset_trajectories(
+    dataset: Mapping[str, Any],
+    encoder: Callable[[Tensor], Tensor],
+    *,
+    goal_observations: Sequence[Any] | None = None,
+    goal_encoder: Callable[[Tensor], Tensor] | None = None,
+    batch_size: int = 64,
+) -> Iterator[Trajectory]:
+    return iter_transition_dataset_trajectories(
+        dataset,
+        encoder,
+        goal_observations=goal_observations,
+        goal_encoder=goal_encoder,
+        batch_size=batch_size,
+    )
+
+
+def metaworld_dataset_trajectories(
+    dataset: Mapping[str, Any],
+    encoder: Callable[[Tensor], Tensor],
+    *,
+    goal_observations: Sequence[Any] | None = None,
+    goal_encoder: Callable[[Tensor], Tensor] | None = None,
+    batch_size: int = 64,
+) -> list[Trajectory]:
+    return list(
+        iter_metaworld_dataset_trajectories(
+            dataset,
+            encoder,
+            goal_observations=goal_observations,
+            goal_encoder=goal_encoder,
+            batch_size=batch_size,
+        )
+    )
+
+
+def build_metaworld_latent_cache(
+    dataset: Mapping[str, Any],
+    encoder: Callable[[Tensor], Tensor],
+    cache_dir: str | Path,
+    *,
+    goal_observations: Sequence[Any] | None = None,
+    goal_encoder: Callable[[Tensor], Tensor] | None = None,
+    batch_size: int = 64,
+    shard_size: int = 64,
+    latent_dtype: torch.dtype = torch.float16,
+) -> CacheManifest:
+    return build_transition_dataset_cache(
+        dataset,
+        encoder,
+        cache_dir,
+        goal_observations=goal_observations,
+        goal_encoder=goal_encoder,
+        batch_size=batch_size,
+        shard_size=shard_size,
+        latent_dtype=latent_dtype,
+    )
+
+
+class MetaWorldLatentEnvironment(GymnasiumLatentEnvironment):
+    def __init__(
+        self,
+        env: Any,
+        encoder: Callable[[Any], Tensor],
+        use_render: bool = True,
+        stop_on_success: bool = True,
+    ) -> None:
+        observation_encoder = (
+            rgb_observation_encoder(encoder)
+            if use_render
+            else state_observation_encoder(encoder)
+        )
+        super().__init__(env, observation_encoder, stop_on_success=stop_on_success)
+        self.use_render = use_render
+
+    def _encode(self, observation: Any) -> Tensor:
+        if not self.use_render:
+            return super()._encode(observation)
+        frame = self.env.render()
+        if frame is None:
+            raise ValueError("Meta-World render() returned no image; use render_mode='rgb_array'")
+        return super()._encode(frame)
+
+    def reset(
+        self,
+        seed: int | None = None,
+        goal_latent: Tensor | None = None,
+        goal_observation: Any = None,
+        goal_encoder: Callable[[Any], Tensor] | None = None,
+    ) -> tuple[Tensor, Tensor]:
+        observation, _ = self.env.reset(seed=seed)
+        initial_latent = self._encode(observation)
+        if goal_latent is not None:
+            goal = torch.as_tensor(goal_latent)
+        elif goal_observation is not None and goal_encoder is not None:
+            goal = goal_encoder(goal_observation)
+        else:
+            raise ValueError(
+                "Meta-World has no generic goal-image API; provide goal_latent or "
+                "goal_observation with goal_encoder"
+            )
+        if not isinstance(goal, Tensor) or goal.ndim != 2:
+            raise ValueError("goal encoder must return a latent with shape [N, D]")
+        if goal.shape != initial_latent.shape:
+            raise ValueError("goal latent must match the observation latent shape")
+        return initial_latent, goal.detach().to(
+            device=initial_latent.device,
+            dtype=initial_latent.dtype,
+        )
+
+
+def evaluate_metaworld(
+    model: JumpPredictor,
+    encoder: Callable[[Tensor], Tensor],
+    task_names: Sequence[str],
+    goal_latents: Mapping[str, Tensor] | Sequence[Tensor] | str | Path,
+    *,
+    reference_cache: str | Path | None = None,
+    preset_name: str = "adaptive_dual",
+    planner_overrides: dict[str, Any] | None = None,
+    stop_threshold: float | None = None,
+    episodes: int = 10,
+    max_steps: int = 50,
+    seed: int = 0,
+    device: str | torch.device = "cpu",
+    max_reference_states: int = 10_000,
+    use_render: bool = True,
+    stop_on_success: bool = True,
+    env_factory: Callable[..., Any] | None = None,
+) -> dict[str, Any]:
+    if episodes < 1 or max_steps < 1:
+        raise ValueError("episodes and max-steps must be positive")
+    tasks = tuple(task_names)
+    if not tasks or len(set(tasks)) != len(tasks):
+        raise ValueError("at least one unique Meta-World task is required")
+    preset = get_preset(preset_name, planner_overrides=planner_overrides)
+    if preset.use_manifold and reference_cache is None:
+        raise ValueError("this preset requires a reference cache for manifold drift")
+
+    goal_source: Any = goal_latents
+    if isinstance(goal_latents, (str, Path)):
+        goal_source = torch.load(
+            goal_latents,
+            map_location="cpu",
+            weights_only=True,
+        )
+    if isinstance(goal_source, Mapping):
+        missing = [task for task in tasks if task not in goal_source]
+        if missing:
+            raise ValueError(f"missing goal latents for tasks: {', '.join(missing)}")
+        goals = {task: torch.as_tensor(goal_source[task]).detach().cpu() for task in tasks}
+    elif isinstance(goal_source, Sequence) and not isinstance(goal_source, Tensor):
+        if len(goal_source) != len(tasks):
+            raise ValueError("goal latents must align with the Meta-World task list")
+        goals = {
+            task: torch.as_tensor(goal).detach().cpu()
+            for task, goal in zip(tasks, goal_source, strict=True)
+        }
+    else:
+        raise TypeError("goal latents must be a task mapping, aligned sequence, or file")
+    expected_shape = (model.config.latent_tokens, model.config.latent_dim)
+    for task, goal in goals.items():
+        if tuple(goal.shape) == expected_shape:
+            continue
+        if goal.ndim != 3 or tuple(goal.shape[1:]) != expected_shape:
+            raise ValueError(
+                f"goal latent for {task} must have shape {expected_shape} or "
+                f"[episodes, {expected_shape[0]}, {expected_shape[1]}], got {tuple(goal.shape)}"
+            )
+
+    planner_config = preset.planner
+    if stop_threshold is not None:
+        planner_config = replace(planner_config, stop_threshold=stop_threshold)
+    model.to(device)
+    manifold_index = (
+        fit_manifold_index_from_cache(
+            reference_cache,
+            max_reference_states=max_reference_states,
+            seed=seed,
+            device=device,
+        )
+        if preset.use_manifold
+        else None
+    )
+    planner = AdaptiveCEMPlanner(
+        model,
+        action_dim=model.config.action_dim,
+        max_horizon=model.config.max_horizon,
+        config=planner_config,
+        manifold_index=manifold_index,
+    )
+    factory = env_factory or make_metaworld_env
+    latent_environments: dict[str, MetaWorldLatentEnvironment] = {}
+    generator = torch.Generator(device=device).manual_seed(seed + 1000)
+    results = []
+    episode_results = []
+    try:
+        for task in tasks:
+            latent_environments[task] = MetaWorldLatentEnvironment(
+                factory(task),
+                encoder,
+                use_render=use_render,
+                stop_on_success=stop_on_success,
+            )
+        for episode_index in range(episodes):
+            task = tasks[episode_index % len(tasks)]
+            latent_environment = latent_environments[task]
+            task_goals = goals[task]
+            goal_index = episode_index // len(tasks)
+            if task_goals.ndim == 3:
+                if goal_index >= task_goals.shape[0]:
+                    raise ValueError(f"not enough goal episodes for Meta-World task {task}")
+                goal_latent = task_goals[goal_index]
+            else:
+                goal_latent = task_goals
+            initial_latent, goal_latent = latent_environment.reset(
+                seed=seed + episode_index,
+                goal_latent=goal_latent,
+            )
+            episode_result = evaluate_episode(
+                planner,
+                initial_latent,
+                goal_latent,
+                latent_environment.step,
+                max_steps=max_steps,
+                generator=generator,
+            )
+            episode_results.append(episode_result)
+            results.append(
+                {
+                    "task": task,
+                    "episode": episode_index,
+                    **asdict(episode_result),
+                }
+            )
+    finally:
+        for latent_environment in latent_environments.values():
+            latent_environment.close()
+    planner_report = asdict(planner_config)
+    infinite_threshold = math.isinf(planner_config.stop_threshold)
+    if infinite_threshold:
+        planner_report["stop_threshold"] = None
+    return {
+        "tasks": list(tasks),
+        "preset": preset_name,
+        "use_manifold": preset.use_manifold,
+        "use_render": use_render,
+        "stop_on_success": stop_on_success,
+        "planner_config": planner_report,
+        "stop_threshold_is_infinite": infinite_threshold,
+        "episodes": episodes,
+        "max_steps": max_steps,
+        "seed": seed,
+        "goal_latents": (
+            str(Path(goal_latents).resolve())
+            if isinstance(goal_latents, (str, Path))
+            else None
+        ),
+        "reference_cache": (
+            str(Path(reference_cache).resolve()) if reference_cache is not None else None
+        ),
+        "summary": summarize_episodes(episode_results),
+        "results": results,
+    }

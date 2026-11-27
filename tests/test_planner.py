@@ -1,0 +1,83 @@
+import unittest
+
+import torch
+from torch import nn
+
+from worldmodels.config import PlannerConfig
+from worldmodels.model import Prediction
+from worldmodels.planner import AdaptiveCEMPlanner
+
+
+class ScriptedPredictor(nn.Module):
+    def __init__(self, high_horizon: int, base_uncertainty: float) -> None:
+        super().__init__()
+        self.anchor = nn.Parameter(torch.zeros(()))
+        self.high_horizon = high_horizon
+        self.base_uncertainty = base_uncertainty
+        self.last_horizon = torch.ones(1, dtype=torch.long)
+
+    def forward(
+        self,
+        z_t: torch.Tensor,
+        actions: torch.Tensor,
+        action_mask: torch.Tensor,
+        horizon: torch.Tensor,
+    ) -> Prediction:
+        self.last_horizon = horizon.detach()
+        counts = action_mask.sum(dim=1, keepdim=True).clamp_min(1)
+        action_signal = (actions * action_mask.unsqueeze(-1)).sum(dim=1) / counts
+        delta = action_signal.mean(dim=-1).view(-1, 1, 1)
+        mu = z_t + delta + self.anchor
+        return Prediction(
+            mu=mu,
+            log_var=torch.zeros_like(mu),
+            inverse_actions=actions,
+        )
+
+    def uncertainty(self, prediction: Prediction, manifold_index=None) -> torch.Tensor:
+        high = self.last_horizon >= self.high_horizon
+        return torch.where(high, 2.0, self.base_uncertainty)
+
+
+class AdaptiveCEMPlannerTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.z_t = torch.zeros(2, 4)
+        self.goal = torch.ones(2, 4)
+
+    def make_planner(self, model: ScriptedPredictor, threshold: float) -> AdaptiveCEMPlanner:
+        config = PlannerConfig(
+            candidates=16,
+            iterations=2,
+            elites=4,
+            stop_threshold=threshold,
+            min_trusted_steps=2,
+            execute_steps=2,
+            initial_std=0.2,
+        )
+        return AdaptiveCEMPlanner(model, action_dim=2, max_horizon=8, config=config)
+
+    def test_branch_truncates_at_last_trusted_macro_step(self) -> None:
+        model = ScriptedPredictor(high_horizon=99, base_uncertainty=0.4)
+        result = self.make_planner(model, threshold=1.0).plan(self.z_t, self.goal)
+        self.assertFalse(result.downshifted)
+        self.assertEqual(result.schedule, (8, 4, 2))
+        self.assertEqual(result.trusted_steps, 2)
+        self.assertEqual(result.trusted_control_steps, 12)
+        self.assertEqual(result.actions.shape, (2, 2))
+        self.assertEqual(result.forward_passes, 6)
+        self.assertEqual(result.candidate_evaluations, 96)
+
+    def test_planner_downshifts_when_coarse_first_step_is_untrusted(self) -> None:
+        model = ScriptedPredictor(high_horizon=8, base_uncertainty=0.2)
+        result = self.make_planner(model, threshold=0.5).plan(self.z_t, self.goal)
+        self.assertTrue(result.downshifted)
+        self.assertEqual(result.schedule, (4, 2, 1))
+        self.assertEqual(result.trusted_steps, 2)
+        self.assertEqual(result.trusted_control_steps, 6)
+        self.assertEqual(result.actions.shape, (2, 2))
+        self.assertEqual(result.forward_passes, 12)
+        self.assertEqual(result.candidate_evaluations, 192)
+
+
+if __name__ == "__main__":
+    unittest.main()

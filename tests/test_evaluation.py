@@ -1,0 +1,74 @@
+import unittest
+
+import torch
+
+from worldmodels.evaluation import StepResult, evaluate_episode, summarize_episodes
+from worldmodels.planner import PlanResult
+
+
+class FakePlanner:
+    def plan(self, z_t, goal_z, generator=None) -> PlanResult:
+        return PlanResult(
+            actions=torch.ones(2, 1),
+            schedule=(2,),
+            score=torch.tensor(0.0),
+            trusted_steps=1,
+            trusted_control_steps=2,
+            cumulative_uncertainty=0.2,
+            uncertainty_trace=(0.2,),
+            downshifted=True,
+        )
+
+
+class EvaluationTests(unittest.TestCase):
+    def test_successful_episode_stops_on_done(self) -> None:
+        initial = torch.zeros(1, 2)
+        goal = torch.ones(1, 2)
+        state = {"steps": 0}
+
+        def step(action: torch.Tensor) -> StepResult:
+            state["steps"] += 1
+            done = state["steps"] == 2
+            return StepResult(
+                latent=initial + action.sum() * state["steps"],
+                reward=1.0,
+                done=done,
+                success=done,
+            )
+
+        result = evaluate_episode(FakePlanner(), initial, goal, step, max_steps=10)
+        self.assertTrue(result.success)
+        self.assertEqual(result.steps, 2)
+        self.assertEqual(result.planning_calls, 1)
+        self.assertEqual(result.downshifts, 1)
+        self.assertEqual(result.mean_trusted_steps, 1.0)
+
+    def test_failed_terminal_state_does_not_continue_stepping(self) -> None:
+        initial = torch.zeros(1, 2)
+        goal = torch.ones(1, 2)
+        state = {"steps": 0}
+
+        def step(action: torch.Tensor) -> StepResult:
+            state["steps"] += 1
+            return StepResult(latent=initial, reward=0.0, done=True, success=False)
+
+        result = evaluate_episode(FakePlanner(), initial, goal, step, max_steps=10)
+        self.assertFalse(result.success)
+        self.assertEqual(result.steps, 1)
+        self.assertEqual(state["steps"], 1)
+
+    def test_summary_aggregates_metrics(self) -> None:
+        first = evaluate_episode(
+            FakePlanner(),
+            torch.zeros(1, 2),
+            torch.ones(1, 2),
+            lambda action: StepResult(torch.ones(1, 2), 1.0, True, True),
+        )
+        summary = summarize_episodes([first, first])
+        self.assertEqual(summary["success_rate"], 1.0)
+        self.assertEqual(summary["mean_steps"], 1.0)
+        self.assertEqual(summary["mean_downshifts"], 1.0)
+
+
+if __name__ == "__main__":
+    unittest.main()

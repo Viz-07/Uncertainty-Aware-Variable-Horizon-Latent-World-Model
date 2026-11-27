@@ -1,0 +1,1468 @@
+from __future__ import annotations
+
+import argparse
+import json
+import time
+from contextlib import nullcontext
+from dataclasses import asdict, replace
+from pathlib import Path
+
+import torch
+from torch.utils.data import DataLoader
+
+from .cache import load_cache_manifest
+from .checkpoint import load_checkpoint, save_checkpoint
+from .config import DataConfig, ModelConfig, PlannerConfig, TrainingConfig, set_seed
+from .data import (
+    LatentTrajectoryDataset,
+    ShardedLatentDataset,
+    synthetic_trajectories,
+)
+from .diagnostics import evaluate_latent_batches, evaluate_uncertainty_regimes
+from .evaluation import evaluate_episode, summarize_episodes
+from .model import JumpPredictor
+from .planner import AdaptiveCEMPlanner
+from .synthetic import SyntheticEnvironmentConfig, SyntheticLatentEnvironment
+from .training import train_steps
+from .uncertainty import ManifoldIndex, fit_manifold_index_from_cache
+
+
+def _resolve_device(name: str) -> torch.device:
+    if name == "auto":
+        return torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    device = torch.device(name)
+    if device.type == "cuda" and not torch.cuda.is_available():
+        raise ValueError("CUDA was requested but is not available")
+    return device
+
+
+def run_smoke(args: argparse.Namespace) -> dict[str, object]:
+    if args.steps < 1 or args.episodes < 1 or args.episode_steps < 1:
+        raise ValueError("steps, episodes, and episode-steps must be positive")
+    set_seed(args.seed)
+    device = torch.device(args.device)
+    model_config = ModelConfig(
+        latent_tokens=4,
+        latent_dim=8,
+        action_dim=3,
+        max_horizon=8,
+        model_dim=32,
+        action_heads=4,
+        action_layers=1,
+        predictor_layers=1,
+    )
+    data_config = DataConfig(horizons=(1, 2, 4, 8), max_horizon=8)
+    training_config = TrainingConfig(batch_size=16, variance_warmup_steps=5)
+    planner_config = PlannerConfig(
+        candidates=64,
+        iterations=3,
+        elites=8,
+        stop_threshold=1.25,
+        uncertainty_penalty=0.05,
+    )
+
+    train_trajectories = synthetic_trajectories(
+        num_trajectories=32,
+        trajectory_length=40,
+        latent_tokens=model_config.latent_tokens,
+        latent_dim=model_config.latent_dim,
+        action_dim=model_config.action_dim,
+        seed=args.seed,
+    )
+    validation_trajectories = synthetic_trajectories(
+        num_trajectories=8,
+        trajectory_length=40,
+        latent_tokens=model_config.latent_tokens,
+        latent_dim=model_config.latent_dim,
+        action_dim=model_config.action_dim,
+        seed=args.seed + 1000,
+    )
+    train_dataset = LatentTrajectoryDataset(
+        train_trajectories,
+        data_config,
+        seed=args.seed,
+    )
+    validation_dataset = LatentTrajectoryDataset(
+        validation_trajectories,
+        data_config,
+        seed=args.seed + 1000,
+    )
+    loader = DataLoader(train_dataset, batch_size=training_config.batch_size, shuffle=True)
+    model = JumpPredictor(model_config).to(device)
+    optimizer = torch.optim.AdamW(
+        model.parameters(),
+        lr=training_config.learning_rate,
+    )
+    metrics = train_steps(
+        model,
+        loader,
+        optimizer,
+        training_config,
+        device,
+        num_steps=args.steps,
+    )
+
+    reference_latents = torch.stack(
+        [trajectory.latents for trajectory in validation_trajectories]
+    ).reshape(-1, model_config.latent_tokens, model_config.latent_dim).to(device)
+    manifold_index = ManifoldIndex(max_reference_states=256).fit(reference_latents)
+    planner = AdaptiveCEMPlanner(
+        model,
+        action_dim=model_config.action_dim,
+        max_horizon=model_config.max_horizon,
+        config=planner_config,
+        manifold_index=manifold_index,
+    )
+    example = validation_dataset[0]
+    generator = torch.Generator(device=device).manual_seed(args.seed + 2000)
+    result = planner.plan(
+        example["z_t"].to(device),
+        example["goal_z"].to(device),
+        generator=generator,
+    )
+
+    environment = SyntheticLatentEnvironment(
+        SyntheticEnvironmentConfig(
+            latent_tokens=model_config.latent_tokens,
+            latent_dim=model_config.latent_dim,
+            action_dim=model_config.action_dim,
+            seed=args.seed + 3000,
+        )
+    )
+    episode_results = []
+    for episode_index in range(args.episodes):
+        initial_latent, goal_latent = environment.reset(
+            seed=args.seed + 3000 + episode_index
+        )
+        episode_results.append(
+            evaluate_episode(
+                planner,
+                initial_latent.to(device),
+                goal_latent.to(device),
+                environment.step,
+                max_steps=args.episode_steps,
+                generator=generator,
+            )
+        )
+    evaluation = summarize_episodes(episode_results)
+
+    if args.output:
+        save_checkpoint(
+            args.output,
+            model,
+            optimizer,
+            metadata={
+                "model_config": model_config.__dict__,
+                "smoke_metrics": metrics,
+            },
+        )
+
+    return {
+        "device": str(device),
+        "parameters": model.count_parameters(),
+        "train_steps": args.steps,
+        "metrics": metrics,
+        "plan": {
+            "schedule": result.schedule,
+            "downshifted": result.downshifted,
+            "trusted_steps": result.trusted_steps,
+            "trusted_control_steps": result.trusted_control_steps,
+            "cumulative_uncertainty": result.cumulative_uncertainty,
+            "uncertainty_trace": result.uncertainty_trace,
+            "score": float(result.score),
+            "executed_actions": result.actions.shape[0],
+            "forward_passes": result.forward_passes,
+            "candidate_evaluations": result.candidate_evaluations,
+        },
+        "evaluation": evaluation,
+        "checkpoint": args.output,
+    }
+
+
+def run_train(args: argparse.Namespace) -> dict[str, object]:
+    if args.steps < 1 or args.batch_size < 1 or args.num_workers < 0:
+        raise ValueError("steps and batch-size must be positive; num-workers nonnegative")
+    if not args.horizons or min(args.horizons) < 1:
+        raise ValueError("horizons must contain positive integers")
+    horizons = tuple(sorted(set(args.horizons)))
+    max_horizon = horizons[-1]
+    cache_path = Path(args.cache)
+    manifest = load_cache_manifest(cache_path)
+    set_seed(args.seed)
+    device = _resolve_device(args.device)
+
+    model_config = ModelConfig(
+        latent_tokens=manifest.latent_tokens,
+        latent_dim=manifest.latent_dim,
+        action_dim=manifest.action_dim,
+        max_horizon=max_horizon,
+        model_dim=args.model_dim,
+        action_heads=args.action_heads,
+        action_layers=args.action_layers,
+        predictor_layers=args.predictor_layers,
+        dropout=args.dropout,
+    )
+    data_config = DataConfig(horizons=horizons, max_horizon=max_horizon)
+    training_config = TrainingConfig(
+        batch_size=args.batch_size,
+        learning_rate=args.learning_rate,
+        variance_warmup_steps=args.variance_warmup_steps,
+        grad_clip=args.grad_clip,
+    )
+    dataset = ShardedLatentDataset(
+        cache_path,
+        data_config,
+        seed=args.seed,
+        shuffle=True,
+    )
+    loader = DataLoader(
+        dataset,
+        batch_size=training_config.batch_size,
+        num_workers=args.num_workers,
+    )
+    model = JumpPredictor(model_config).to(device)
+    optimizer = torch.optim.AdamW(
+        model.parameters(),
+        lr=training_config.learning_rate,
+    )
+    metrics = train_steps(
+        model,
+        loader,
+        optimizer,
+        training_config,
+        device,
+        num_steps=args.steps,
+    )
+    metadata = {
+        "seed": args.seed,
+        "device": str(device),
+        "train_steps": args.steps,
+        "cache_path": str(cache_path.resolve()),
+        "cache_manifest": asdict(manifest),
+        "model_config": asdict(model_config),
+        "data_config": asdict(data_config),
+        "training_config": asdict(training_config),
+        "num_workers": args.num_workers,
+        "torch_version": str(torch.__version__),
+        "metrics": metrics,
+    }
+    save_checkpoint(args.output, model, optimizer, metadata=metadata)
+    return {
+        "device": str(device),
+        "parameters": model.count_parameters(),
+        "train_steps": args.steps,
+        "horizons": horizons,
+        "cache_trajectories": manifest.num_trajectories,
+        "cache_shards": manifest.num_shards,
+        "metrics": metrics,
+        "checkpoint": args.output,
+    }
+
+
+def run_validate(args: argparse.Namespace) -> dict[str, object]:
+    if args.batch_size < 1 or args.num_workers < 0:
+        raise ValueError("batch-size must be positive; num-workers nonnegative")
+    set_seed(args.seed)
+    device = _resolve_device(args.device)
+    payload = load_checkpoint(args.checkpoint)
+    metadata = payload.get("metadata", {})
+    if "model_config" not in metadata or "data_config" not in metadata:
+        raise ValueError("checkpoint metadata must include model_config and data_config")
+    model_config = ModelConfig(**metadata["model_config"])
+    data_config = DataConfig(**metadata["data_config"])
+    if data_config.max_horizon != model_config.max_horizon:
+        raise ValueError("checkpoint data and model max horizons do not match")
+    if any(horizon > model_config.max_horizon for horizon in data_config.horizons):
+        raise ValueError("checkpoint contains horizons above the model max horizon")
+    manifest = load_cache_manifest(args.cache)
+    if (
+        manifest.latent_tokens != model_config.latent_tokens
+        or manifest.latent_dim != model_config.latent_dim
+        or manifest.action_dim != model_config.action_dim
+    ):
+        raise ValueError("validation cache dimensions do not match the checkpoint")
+
+    model = JumpPredictor(model_config).to(device)
+    load_checkpoint(args.checkpoint, model=model, device=device)
+    manifold_index = None
+    if args.reference_cache:
+        reference_manifest = load_cache_manifest(args.reference_cache)
+        if (
+            reference_manifest.latent_tokens != model_config.latent_tokens
+            or reference_manifest.latent_dim != model_config.latent_dim
+        ):
+            raise ValueError("reference cache latent dimensions do not match the checkpoint")
+        manifold_index = fit_manifold_index_from_cache(
+            args.reference_cache,
+            max_reference_states=args.max_reference_states,
+            chunk_size=args.reference_chunk_size,
+            seed=args.seed,
+            device=device,
+        )
+    dataset = ShardedLatentDataset(
+        args.cache,
+        data_config,
+        seed=args.seed,
+        shuffle=False,
+    )
+    loader = DataLoader(
+        dataset,
+        batch_size=args.batch_size,
+        num_workers=args.num_workers,
+    )
+    metrics = evaluate_latent_batches(
+        model,
+        loader,
+        device,
+        manifold_index=manifold_index,
+        compare_iterated=args.compare_iterated,
+        divergence_quantile=args.divergence_quantile,
+        threshold_quantile=args.threshold_quantile,
+    )
+    report: dict[str, object] = {
+        **metrics,
+        "checkpoint": str(Path(args.checkpoint).resolve()),
+        "cache_path": str(Path(args.cache).resolve()),
+        "cache_manifest": asdict(manifest),
+        "reference_cache": (
+            str(Path(args.reference_cache).resolve()) if args.reference_cache else None
+        ),
+        "use_manifold": manifold_index is not None,
+        "threshold_quantile": args.threshold_quantile,
+        "divergence_quantile": args.divergence_quantile,
+    }
+    if getattr(args, "robustness", False):
+        robustness_dataset = ShardedLatentDataset(
+            args.cache,
+            data_config,
+            seed=args.seed,
+            shuffle=False,
+        )
+        robustness_loader = DataLoader(
+            robustness_dataset,
+            batch_size=args.batch_size,
+            num_workers=args.num_workers,
+        )
+        report["uncertainty_regimes"] = evaluate_uncertainty_regimes(
+            model,
+            robustness_loader,
+            device,
+            manifold_index=manifold_index,
+            ood_noise_std=args.ood_noise_std,
+            threshold_quantile=args.threshold_quantile,
+        )
+    if args.output:
+        output_path = Path(args.output)
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        temporary_path = output_path.with_suffix(output_path.suffix + ".tmp")
+        temporary_path.write_text(
+            json.dumps(report, indent=2, allow_nan=False),
+            encoding="utf-8",
+        )
+        temporary_path.replace(output_path)
+        report["output"] = str(output_path.resolve())
+    return report
+
+
+def run_prepare_ogbench(args: argparse.Namespace) -> dict[str, object]:
+    from .benchmarks.ogbench import make_ogbench_env, prepare_ogbench_dataset
+
+    set_seed(args.seed)
+    report = prepare_ogbench_dataset(args.env, args.dataset_dir, args.memmap_dir)
+    if args.check_env:
+        env = make_ogbench_env(args.env)
+        try:
+            observation, info = env.reset(seed=args.seed)
+            next_observation, reward, terminated, truncated, step_info = env.step(
+                env.action_space.sample()
+            )
+            report["environment_check"] = {
+                "observation_shape": list(torch.as_tensor(observation).shape),
+                "next_observation_shape": list(torch.as_tensor(next_observation).shape),
+                "action_shape": list(env.action_space.shape),
+                "has_goal_observation": "goal" in info,
+                "reward": float(reward),
+                "terminated": bool(terminated),
+                "truncated": bool(truncated),
+                "success": bool(step_info.get("success", False)),
+            }
+        finally:
+            env.close()
+    _write_json_report(report, args.output)
+    return report
+
+
+def run_cache_ogbench(args: argparse.Namespace) -> dict[str, object]:
+    from .benchmarks.ogbench import (
+        build_ogbench_latent_cache,
+        load_ogbench_memmap_dataset,
+        make_env_and_datasets,
+        make_ogbench_env,
+    )
+    from .encoder import CrossAttentionPooler, PatchLatentEncoder
+    from .vjepa import load_vjepa2_1_backbone
+
+    if args.batch_size < 1 or args.shard_size < 1:
+        raise ValueError("batch-size and shard-size must be positive")
+    if args.max_trajectories is not None and args.max_trajectories < 1:
+        raise ValueError("max-trajectories must be positive")
+    if args.use_memmap_dataset and args.dataset_dir is None:
+        raise ValueError("--dataset-dir is required with --use-memmap-dataset")
+    if args.use_memmap_dataset and args.regular_dataset:
+        raise ValueError("--use-memmap-dataset requires compact datasets")
+    if args.pooler_checkpoint is None and args.pooler_output is None:
+        raise ValueError("provide --pooler-checkpoint or --pooler-output")
+    dtype_name = args.encoder_dtype.removeprefix("torch.")
+    encoder_dtypes = {
+        "float16": torch.float16,
+        "bfloat16": torch.bfloat16,
+        "float32": torch.float32,
+    }
+    if dtype_name not in encoder_dtypes:
+        raise ValueError("encoder-dtype must be float16, bfloat16, or float32")
+    encoder_dtype = encoder_dtypes[dtype_name]
+    train_output = Path(args.train_output)
+    validation_output = Path(args.validation_output)
+    if train_output.resolve() == validation_output.resolve():
+        raise ValueError("train and validation cache directories must be different")
+    resume = getattr(args, "resume", False)
+    cached_trajectories: dict[Path, int] = {}
+    for cache_path in (train_output, validation_output):
+        if cache_path.exists() and any(cache_path.iterdir()):
+            if not resume:
+                raise FileExistsError(f"cache directory is not empty: {cache_path}")
+            manifest = load_cache_manifest(cache_path)
+            if (
+                args.max_trajectories is not None
+                and manifest.num_trajectories > args.max_trajectories
+            ):
+                raise ValueError("existing cache exceeds max-trajectories")
+            cached_trajectories[cache_path] = manifest.num_trajectories
+        else:
+            cached_trajectories[cache_path] = 0
+
+    set_seed(args.seed)
+    device = _resolve_device(args.device)
+    backbone = load_vjepa2_1_backbone(
+        args.vjepa_model,
+        checkpoint=args.encoder_checkpoint,
+        repo_or_dir=args.vjepa_repo,
+        device=device,
+        dtype=encoder_dtype,
+    )
+    pooler = CrossAttentionPooler(
+        latent_tokens=args.latent_tokens,
+        model_dim=args.latent_dim,
+        heads=args.pooler_heads,
+        layers=args.pooler_layers,
+        input_dim=backbone.embed_dim,
+    ).to(device=device, dtype=encoder_dtype)
+    pooler_metadata = {
+        "latent_tokens": args.latent_tokens,
+        "latent_dim": args.latent_dim,
+        "pooler_heads": args.pooler_heads,
+        "pooler_layers": args.pooler_layers,
+        "input_dim": backbone.embed_dim,
+        "dtype": str(encoder_dtype),
+    }
+    if args.pooler_checkpoint:
+        load_checkpoint(args.pooler_checkpoint, model=pooler, device=device)
+    pooler_path = args.pooler_checkpoint
+    if args.pooler_output:
+        save_checkpoint(args.pooler_output, pooler, metadata=pooler_metadata)
+        pooler_path = args.pooler_output
+    encoder = PatchLatentEncoder(backbone, pooler).to(device).eval()
+    for cache_path, trajectory_count in cached_trajectories.items():
+        if trajectory_count == 0:
+            continue
+        manifest = load_cache_manifest(cache_path)
+        if (
+            manifest.latent_tokens != args.latent_tokens
+            or manifest.latent_dim != args.latent_dim
+        ):
+            raise ValueError("existing cache latent dimensions do not match the pooler")
+        metadata_path = cache_path / "extraction.json"
+        if metadata_path.is_file():
+            previous = json.loads(metadata_path.read_text(encoding="utf-8"))
+            if (
+                previous.get("env_name") != args.env
+                or previous.get("vjepa_checkpoint")
+                != str(Path(args.encoder_checkpoint).resolve())
+                or previous.get("pooler_checkpoint")
+                != (str(Path(pooler_path).resolve()) if pooler_path else None)
+                or previous.get("dataset_dir")
+                != (
+                    str(Path(args.dataset_dir).resolve())
+                    if args.dataset_dir is not None
+                    else None
+                )
+                or previous.get("memory_mapped_dataset") != args.use_memmap_dataset
+            ):
+                raise ValueError("resume extraction settings do not match the existing cache")
+    env = None
+    try:
+        if args.use_memmap_dataset:
+            env = make_ogbench_env(args.env)
+            dataset_root = Path(args.dataset_dir)
+            train_dataset = load_ogbench_memmap_dataset(dataset_root / args.env)
+            validation_dataset = load_ogbench_memmap_dataset(
+                dataset_root / f"{args.env}-val"
+            )
+        else:
+            env, train_dataset, validation_dataset = make_env_and_datasets(
+                args.env,
+                compact_dataset=not args.regular_dataset,
+                dataset_dir=args.dataset_dir,
+            )
+        train_manifest = build_ogbench_latent_cache(
+            train_dataset,
+            encoder,
+            train_output,
+            batch_size=args.batch_size,
+            shard_size=args.shard_size,
+            max_trajectories=args.max_trajectories,
+            skip_trajectories=cached_trajectories[train_output],
+            resume=resume,
+        )
+        validation_manifest = build_ogbench_latent_cache(
+            validation_dataset,
+            encoder,
+            validation_output,
+            batch_size=args.batch_size,
+            shard_size=args.shard_size,
+            max_trajectories=args.max_trajectories,
+            skip_trajectories=cached_trajectories[validation_output],
+            resume=resume,
+        )
+    finally:
+        if env is not None:
+            env.close()
+    extraction_metadata = {
+        "env_name": args.env,
+        "compact_dataset": not args.regular_dataset,
+        "vjepa_model": args.vjepa_model,
+        "vjepa_checkpoint": str(Path(args.encoder_checkpoint).resolve()),
+        "vjepa_repo": args.vjepa_repo,
+        "pooler_checkpoint": (
+            str(Path(pooler_path).resolve()) if pooler_path is not None else None
+        ),
+        "pooler_config": pooler_metadata,
+        "batch_size": args.batch_size,
+        "shard_size": args.shard_size,
+        "max_trajectories": args.max_trajectories,
+        "resume": resume,
+        "memory_mapped_dataset": args.use_memmap_dataset,
+        "dataset_dir": (
+            str(Path(args.dataset_dir).resolve()) if args.dataset_dir is not None else None
+        ),
+        "device": str(device),
+        "torch_version": str(torch.__version__),
+    }
+    for cache_path in (train_output, validation_output):
+        metadata_path = cache_path / "extraction.json"
+        temporary_path = metadata_path.with_suffix(".json.tmp")
+        temporary_path.write_text(
+            json.dumps(extraction_metadata, indent=2),
+            encoding="utf-8",
+        )
+        temporary_path.replace(metadata_path)
+    return {
+        "env": args.env,
+        "device": str(device),
+        "train_cache": str(train_output.resolve()),
+        "validation_cache": str(validation_output.resolve()),
+        "train_manifest": asdict(train_manifest),
+        "validation_manifest": asdict(validation_manifest),
+        "pooler_checkpoint": (
+            str(Path(pooler_path).resolve()) if pooler_path is not None else None
+        ),
+    }
+
+
+def run_generate_metaworld_data(args: argparse.Namespace) -> dict[str, object]:
+    from .benchmarks.metaworld import (
+        METAWORLD_CUSTOM16,
+        generate_metaworld_expert_data,
+    )
+
+    tasks = tuple(args.tasks) if args.tasks else METAWORLD_CUSTOM16
+    return generate_metaworld_expert_data(
+        tasks,
+        args.output,
+        episodes_per_task=args.episodes_per_task,
+        max_steps=args.max_steps,
+        image_size=args.image_size,
+        seed=args.seed,
+        max_attempts=args.max_attempts,
+        resume=getattr(args, "resume", False),
+    )
+
+
+def run_cache_metaworld(args: argparse.Namespace) -> dict[str, object]:
+    from .benchmarks.metaworld import (
+        METAWORLD_TRAIN13,
+        build_metaworld_goal_latents,
+        build_metaworld_raw_latent_cache,
+    )
+    from .encoder import CrossAttentionPooler, PatchLatentEncoder
+    from .vjepa import load_vjepa2_1_backbone
+
+    if args.batch_size < 1 or args.shard_size < 1:
+        raise ValueError("batch-size and shard-size must be positive")
+    if args.max_episodes_per_task is not None and args.max_episodes_per_task < 1:
+        raise ValueError("max-episodes-per-task must be positive")
+    tasks = tuple(args.tasks) if args.tasks else METAWORLD_TRAIN13
+    if not tasks or len(set(tasks)) != len(tasks):
+        raise ValueError("at least one unique Meta-World task is required")
+    dtype_name = args.encoder_dtype.removeprefix("torch.")
+    encoder_dtypes = {
+        "float16": torch.float16,
+        "bfloat16": torch.bfloat16,
+        "float32": torch.float32,
+    }
+    if dtype_name not in encoder_dtypes:
+        raise ValueError("encoder-dtype must be float16, bfloat16, or float32")
+    encoder_dtype = encoder_dtypes[dtype_name]
+    resume = getattr(args, "resume", False)
+    cache_path = Path(args.output)
+    cached_trajectories = 0
+    if cache_path.exists() and any(cache_path.iterdir()):
+        if not resume:
+            raise FileExistsError(f"cache directory is not empty: {cache_path}")
+        manifest = load_cache_manifest(cache_path)
+        cached_trajectories = manifest.num_trajectories
+        if (
+            manifest.latent_tokens != args.latent_tokens
+            or manifest.latent_dim != args.latent_dim
+        ):
+            raise ValueError("existing cache latent dimensions do not match the pooler")
+        if (
+            args.max_episodes_per_task is not None
+            and cached_trajectories > len(tasks) * args.max_episodes_per_task
+        ):
+            raise ValueError("existing cache exceeds max-episodes-per-task")
+
+    set_seed(args.seed)
+    device = _resolve_device(args.device)
+    backbone = load_vjepa2_1_backbone(
+        args.vjepa_model,
+        checkpoint=args.encoder_checkpoint,
+        repo_or_dir=args.vjepa_repo,
+        device=device,
+        dtype=encoder_dtype,
+    )
+    pooler = CrossAttentionPooler(
+        latent_tokens=args.latent_tokens,
+        model_dim=args.latent_dim,
+        heads=args.pooler_heads,
+        layers=args.pooler_layers,
+        input_dim=backbone.embed_dim,
+    ).to(device=device, dtype=encoder_dtype)
+    load_checkpoint(args.pooler_checkpoint, model=pooler, device=device)
+    encoder = PatchLatentEncoder(backbone, pooler).to(device).eval()
+    metadata = {
+        "raw_dir": str(Path(args.raw_dir).resolve()),
+        "tasks": list(tasks),
+        "vjepa_model": args.vjepa_model,
+        "vjepa_checkpoint": str(Path(args.encoder_checkpoint).resolve()),
+        "vjepa_repo": args.vjepa_repo,
+        "pooler_checkpoint": str(Path(args.pooler_checkpoint).resolve()),
+        "pooler_config": {
+            "latent_tokens": args.latent_tokens,
+            "latent_dim": args.latent_dim,
+            "pooler_heads": args.pooler_heads,
+            "pooler_layers": args.pooler_layers,
+            "input_dim": backbone.embed_dim,
+            "dtype": str(encoder_dtype),
+        },
+        "batch_size": args.batch_size,
+        "shard_size": args.shard_size,
+        "max_episodes_per_task": args.max_episodes_per_task,
+        "resume": resume,
+        "cached_trajectories_before_run": cached_trajectories,
+        "device": str(device),
+        "torch_version": str(torch.__version__),
+    }
+    metadata_path = cache_path / "extraction.json"
+    if cached_trajectories and metadata_path.is_file():
+        previous = json.loads(metadata_path.read_text(encoding="utf-8"))
+        for key in (
+            "raw_dir",
+            "tasks",
+            "vjepa_model",
+            "vjepa_checkpoint",
+            "vjepa_repo",
+            "pooler_checkpoint",
+            "pooler_config",
+            "batch_size",
+            "shard_size",
+        ):
+            if previous.get(key) != metadata[key]:
+                raise ValueError(
+                    "resume extraction settings do not match the existing cache"
+                )
+    manifest = build_metaworld_raw_latent_cache(
+        args.raw_dir,
+        encoder,
+        cache_path,
+        tasks,
+        batch_size=args.batch_size,
+        shard_size=args.shard_size,
+        max_episodes_per_task=args.max_episodes_per_task,
+        skip_trajectories=cached_trajectories,
+        resume=resume,
+    )
+    goals = build_metaworld_goal_latents(
+        args.raw_dir,
+        encoder,
+        tasks,
+        batch_size=args.batch_size,
+        max_episodes_per_task=args.max_episodes_per_task,
+    )
+    goal_path = Path(args.goal_output)
+    goal_path.parent.mkdir(parents=True, exist_ok=True)
+    temporary_goal_path = goal_path.with_suffix(goal_path.suffix + ".tmp")
+    torch.save(goals, temporary_goal_path)
+    temporary_goal_path.replace(goal_path)
+    temporary_metadata_path = metadata_path.with_suffix(".json.tmp")
+    temporary_metadata_path.write_text(
+        json.dumps(metadata, indent=2),
+        encoding="utf-8",
+    )
+    temporary_metadata_path.replace(metadata_path)
+    return {
+        "device": str(device),
+        "tasks": list(tasks),
+        "cache": str(cache_path.resolve()),
+        "manifest": asdict(manifest),
+        "goal_latents": str(goal_path.resolve()),
+        "goal_counts": {task: int(goal.shape[0]) for task, goal in goals.items()},
+        "resume": resume,
+    }
+
+
+def _load_evaluation_model(
+    args: argparse.Namespace,
+) -> tuple[ModelConfig, JumpPredictor, torch.device]:
+    device = _resolve_device(args.device)
+    payload = load_checkpoint(args.checkpoint)
+    metadata = payload.get("metadata", {})
+    if "model_config" not in metadata:
+        raise ValueError("checkpoint metadata must include model_config")
+    model_config = ModelConfig(**metadata["model_config"])
+    model = JumpPredictor(model_config)
+    load_checkpoint(args.checkpoint, model=model, device=device)
+    return model_config, model, device
+
+
+def _load_evaluation_encoder(
+    args: argparse.Namespace,
+    model_config: ModelConfig,
+    device: torch.device,
+):
+    from .vjepa import load_vjepa2_1_latent_encoder
+
+    dtype_name = args.encoder_dtype.removeprefix("torch.")
+    encoder_dtypes = {
+        "float16": torch.float16,
+        "bfloat16": torch.bfloat16,
+        "float32": torch.float32,
+    }
+    if dtype_name not in encoder_dtypes:
+        raise ValueError("encoder-dtype must be float16, bfloat16, or float32")
+    return load_vjepa2_1_latent_encoder(
+        args.vjepa_model,
+        checkpoint=args.encoder_checkpoint,
+        pooler_checkpoint=args.pooler_checkpoint,
+        latent_tokens=model_config.latent_tokens,
+        model_dim=model_config.latent_dim,
+        pooler_heads=args.pooler_heads,
+        pooler_layers=args.pooler_layers,
+        repo_or_dir=args.vjepa_repo,
+        device=device,
+        dtype=encoder_dtypes[dtype_name],
+    )
+
+
+def _evaluation_planner_overrides(args: argparse.Namespace) -> dict[str, object]:
+    return {
+        name: value
+        for name, value in {
+            "candidates": args.candidates,
+            "iterations": args.iterations,
+            "elites": args.elites,
+            "execute_steps": args.execute_steps,
+            "uncertainty_penalty": args.uncertainty_penalty,
+            "min_trusted_steps": args.min_trusted_steps,
+        }.items()
+        if value is not None
+    }
+
+
+def _write_json_report(report: dict[str, object], output: str | None) -> None:
+    if output is None:
+        return
+    output_path = Path(output)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    temporary_path = output_path.with_suffix(output_path.suffix + ".tmp")
+    temporary_path.write_text(
+        json.dumps(report, indent=2, allow_nan=False),
+        encoding="utf-8",
+    )
+    temporary_path.replace(output_path)
+    report["output"] = str(output_path.resolve())
+
+
+def run_eval_ogbench(args: argparse.Namespace) -> dict[str, object]:
+    from .benchmarks.ogbench import evaluate_ogbench
+
+    if args.episodes < 1 or args.max_steps < 1 or not args.task_ids:
+        raise ValueError("episodes, max-steps, and task-ids must be nonempty")
+    set_seed(args.seed)
+    model_config, model, device = _load_evaluation_model(args)
+    encoder = _load_evaluation_encoder(args, model_config, device)
+    report = evaluate_ogbench(
+        model,
+        encoder,
+        args.env,
+        reference_cache=args.reference_cache,
+        preset_name=args.preset,
+        planner_overrides=_evaluation_planner_overrides(args),
+        stop_threshold=args.stop_threshold,
+        episodes=args.episodes,
+        max_steps=args.max_steps,
+        seed=args.seed,
+        device=device,
+        task_ids=args.task_ids,
+        max_reference_states=args.max_reference_states,
+    )
+    report["checkpoint"] = str(Path(args.checkpoint).resolve())
+    report["encoder_checkpoint"] = str(Path(args.encoder_checkpoint).resolve())
+    report["pooler_checkpoint"] = str(Path(args.pooler_checkpoint).resolve())
+    _write_json_report(report, args.output)
+    return report
+
+
+def run_eval_ogbench_curve(args: argparse.Namespace) -> dict[str, object]:
+    from .benchmarks.ogbench import evaluate_ogbench
+    from .experiments import get_preset
+
+    if args.episodes < 1 or args.max_steps < 1 or not args.task_ids:
+        raise ValueError("episodes, max-steps, and task-ids must be nonempty")
+    if not args.lookaheads or min(args.lookaheads) < 1:
+        raise ValueError("lookaheads must contain positive integers")
+    lookaheads = tuple(sorted(set(args.lookaheads)))
+    set_seed(args.seed)
+    model_config, model, device = _load_evaluation_model(args)
+    encoder = _load_evaluation_encoder(args, model_config, device)
+    base_config = get_preset("one_step_mpc_5").planner
+    results = []
+    for lookahead in lookaheads:
+        planner_config = replace(
+            base_config,
+            coarse_schedule=(1,) * lookahead,
+            fine_schedule=(1,) * lookahead,
+            execute_steps=min(args.execute_steps or 2, lookahead),
+        )
+        overrides = asdict(planner_config)
+        overrides.update(_evaluation_planner_overrides(args))
+        report = evaluate_ogbench(
+            model,
+            encoder,
+            args.env,
+            reference_cache=args.reference_cache,
+            preset_name="one_step_mpc_5",
+            planner_overrides=overrides,
+            episodes=args.episodes,
+            max_steps=args.max_steps,
+            seed=args.seed,
+            device=device,
+            task_ids=args.task_ids,
+            max_reference_states=args.max_reference_states,
+        )
+        results.append(
+            {
+                "lookahead": lookahead,
+                "success_rate": report["summary"]["success_rate"],
+                "mean_planning_ms": report["summary"]["mean_planning_ms"],
+                "mean_forward_passes": report["summary"]["mean_forward_passes"],
+                "mean_candidate_evaluations": report["summary"][
+                    "mean_candidate_evaluations"
+                ],
+                "report": report,
+            }
+        )
+    short_success = next(
+        (item["success_rate"] for item in results if item["lookahead"] == 5),
+        None,
+    )
+    long_successes = [
+        item["success_rate"] for item in results if item["lookahead"] >= 20
+    ]
+    report = {
+        "env_name": args.env,
+        "checkpoint": str(Path(args.checkpoint).resolve()),
+        "encoder_checkpoint": str(Path(args.encoder_checkpoint).resolve()),
+        "pooler_checkpoint": str(Path(args.pooler_checkpoint).resolve()),
+        "seed": args.seed,
+        "lookaheads": list(lookaheads),
+        "results": results,
+        "horizon_collapse_gate": {
+            "lookahead_5_success": short_success,
+            "max_success_at_lookahead_20_or_longer": max(long_successes)
+            if long_successes
+            else None,
+            "passed": short_success is not None
+            and short_success > 0.75
+            and bool(long_successes)
+            and max(long_successes) < 0.35,
+        },
+    }
+    _write_json_report(report, args.output)
+    return report
+
+
+def run_eval_metaworld(args: argparse.Namespace) -> dict[str, object]:
+    from .benchmarks.metaworld import evaluate_metaworld
+
+    if args.episodes < 1 or args.max_steps < 1 or not args.tasks:
+        raise ValueError("episodes, max-steps, and tasks must be nonempty")
+    if not Path(args.goal_latents).is_file():
+        raise ValueError("goal-latents must point to an existing file")
+    set_seed(args.seed)
+    model_config, model, device = _load_evaluation_model(args)
+    encoder = _load_evaluation_encoder(args, model_config, device)
+    report = evaluate_metaworld(
+        model,
+        encoder,
+        args.tasks,
+        args.goal_latents,
+        reference_cache=args.reference_cache,
+        preset_name=args.preset,
+        planner_overrides=_evaluation_planner_overrides(args),
+        stop_threshold=args.stop_threshold,
+        episodes=args.episodes,
+        max_steps=args.max_steps,
+        seed=args.seed,
+        device=device,
+        max_reference_states=args.max_reference_states,
+    )
+    report["checkpoint"] = str(Path(args.checkpoint).resolve())
+    report["encoder_checkpoint"] = str(Path(args.encoder_checkpoint).resolve())
+    report["pooler_checkpoint"] = str(Path(args.pooler_checkpoint).resolve())
+    report["goal_latents"] = str(Path(args.goal_latents).resolve())
+    _write_json_report(report, args.output)
+    return report
+
+
+def _sweep_artifact_identity(path: str | Path) -> dict[str, object]:
+    artifact = Path(path)
+    if artifact.is_dir():
+        artifact = artifact / "manifest.json"
+    stat = artifact.stat()
+    return {
+        "path": str(artifact.resolve()),
+        "size": stat.st_size,
+        "mtime_ns": stat.st_mtime_ns,
+    }
+
+
+def _summarize_sweep_runs(runs: list[dict[str, object]]) -> dict[str, object]:
+    presets = sorted({str(run["preset"]) for run in runs})
+    summary: dict[str, object] = {}
+    for preset in presets:
+        selected = [run for run in runs if run["preset"] == preset]
+        metrics: dict[str, object] = {"seed_count": len(selected)}
+        for metric in (
+            "success_rate",
+            "mean_planning_ms",
+            "mean_forward_passes",
+            "mean_candidate_evaluations",
+            "evaluation_wall_seconds",
+        ):
+            values = [
+                float(
+                    run[metric]
+                    if metric == "evaluation_wall_seconds"
+                    else run["summary"][metric]
+                )
+                for run in selected
+            ]
+            average = sum(values) / len(values)
+            variance = sum((value - average) ** 2 for value in values) / len(values)
+            metrics[metric] = {"mean": average, "std": variance**0.5}
+        for metric in ("total_flops", "flops_per_episode", "flops_per_step"):
+            values = [
+                float(run[metric])
+                for run in selected
+                if run.get(metric) is not None
+            ]
+            if values:
+                average = sum(values) / len(values)
+                variance = sum((value - average) ** 2 for value in values) / len(values)
+                metrics[metric] = {
+                    "mean": average,
+                    "std": variance**0.5,
+                    "measured_seed_count": len(values),
+                }
+        summary[preset] = metrics
+    return summary
+
+
+def run_sweep(args: argparse.Namespace) -> dict[str, object]:
+    from .benchmarks.metaworld import evaluate_metaworld
+    from .benchmarks.ogbench import evaluate_ogbench
+
+    if args.benchmark not in {"ogbench", "metaworld"}:
+        raise ValueError("benchmark must be ogbench or metaworld")
+    if args.episodes < 1 or args.max_steps < 1:
+        raise ValueError("episodes and max-steps must be positive")
+    presets = tuple(dict.fromkeys(args.presets))
+    seeds = tuple(dict.fromkeys(args.seeds))
+    if not presets or not seeds:
+        raise ValueError("presets and seeds cannot be empty")
+    if args.benchmark == "ogbench" and (not args.env or not args.task_ids):
+        raise ValueError("env and task-ids are required for OGBench")
+    if args.benchmark == "metaworld" and not args.tasks:
+        raise ValueError("tasks cannot be empty for Meta-World")
+    if args.benchmark == "metaworld" and not Path(args.goal_latents).is_file():
+        raise ValueError("goal-latents must point to an existing file")
+    from .experiments import list_presets
+
+    unknown_presets = set(presets) - set(list_presets())
+    if unknown_presets:
+        raise ValueError(f"unknown experiment presets: {sorted(unknown_presets)}")
+    signature = {
+        "benchmark": args.benchmark,
+        "artifacts": {
+            name: _sweep_artifact_identity(getattr(args, name))
+            for name in ("checkpoint", "encoder_checkpoint", "pooler_checkpoint")
+        },
+        "reference_cache": (
+            _sweep_artifact_identity(args.reference_cache)
+            if args.reference_cache
+            else None
+        ),
+        "encoder": {
+            "model": args.vjepa_model,
+            "repo": args.vjepa_repo,
+            "pooler_heads": args.pooler_heads,
+            "pooler_layers": args.pooler_layers,
+            "dtype": args.encoder_dtype,
+            "max_reference_states": args.max_reference_states,
+            "device": args.device,
+        },
+        "env": args.env if args.benchmark == "ogbench" else None,
+        "tasks": list(args.tasks) if args.benchmark == "metaworld" else None,
+        "goal_latents": (
+            _sweep_artifact_identity(args.goal_latents)
+            if args.benchmark == "metaworld"
+            else None
+        ),
+        "task_ids": list(args.task_ids) if args.benchmark == "ogbench" else None,
+        "presets": list(presets),
+        "seeds": list(seeds),
+        "episodes": args.episodes,
+        "max_steps": args.max_steps,
+        "planner_overrides": _evaluation_planner_overrides(args),
+        "stop_threshold": args.stop_threshold,
+        "measure_flops": args.measure_flops,
+    }
+    output_path = Path(args.output)
+    if output_path.is_file():
+        report = json.loads(output_path.read_text(encoding="utf-8"))
+        if report.get("signature") != signature:
+            raise ValueError("existing sweep signature does not match the requested run")
+    else:
+        report = {"signature": signature, "runs": []}
+    runs = report["runs"]
+    completed = {(run["preset"], int(run["seed"])) for run in runs}
+    pending = [
+        (preset, seed)
+        for preset in presets
+        for seed in seeds
+        if (preset, seed) not in completed
+    ]
+    if pending:
+        set_seed(seeds[0])
+        setup_started = time.perf_counter()
+        model_config, model, device = _load_evaluation_model(args)
+        encoder = _load_evaluation_encoder(args, model_config, device)
+        report["setup_seconds"] = time.perf_counter() - setup_started
+        if args.measure_flops:
+            from torch.utils.flop_counter import FlopCounterMode
+
+        for preset, seed in pending:
+            evaluation_started = time.perf_counter()
+            counter = (
+                FlopCounterMode(display=False)
+                if args.measure_flops
+                else nullcontext()
+            )
+            with counter as flop_counter:
+                if args.benchmark == "ogbench":
+                    evaluation = evaluate_ogbench(
+                        model,
+                        encoder,
+                        args.env,
+                        reference_cache=args.reference_cache,
+                        preset_name=preset,
+                        planner_overrides=_evaluation_planner_overrides(args),
+                        stop_threshold=args.stop_threshold,
+                        episodes=args.episodes,
+                        max_steps=args.max_steps,
+                        seed=seed,
+                        device=device,
+                        task_ids=args.task_ids,
+                        max_reference_states=args.max_reference_states,
+                    )
+                else:
+                    evaluation = evaluate_metaworld(
+                        model,
+                        encoder,
+                        args.tasks,
+                        args.goal_latents,
+                        reference_cache=args.reference_cache,
+                        preset_name=preset,
+                        planner_overrides=_evaluation_planner_overrides(args),
+                        stop_threshold=args.stop_threshold,
+                        episodes=args.episodes,
+                        max_steps=args.max_steps,
+                        seed=seed,
+                        device=device,
+                        max_reference_states=args.max_reference_states,
+                    )
+            total_flops = (
+                flop_counter.get_total_flops() if args.measure_flops else None
+            )
+            total_steps = sum(int(result["steps"]) for result in evaluation["results"])
+            runs.append(
+                {
+                    "benchmark": args.benchmark,
+                    "preset": preset,
+                    "seed": seed,
+                    "evaluation_wall_seconds": time.perf_counter()
+                    - evaluation_started,
+                    "wall_includes_flop_counter": args.measure_flops,
+                    "total_flops": total_flops,
+                    "flops_per_episode": (
+                        total_flops / args.episodes if total_flops is not None else None
+                    ),
+                    "flops_per_step": (
+                        total_flops / total_steps
+                        if total_flops is not None and total_steps
+                        else None
+                    ),
+                    "summary": evaluation["summary"],
+                    "report": evaluation,
+                }
+            )
+            report["summary"] = _summarize_sweep_runs(runs)
+            _write_json_report(report, args.output)
+    report["summary"] = _summarize_sweep_runs(runs)
+    _write_json_report(report, args.output)
+    return report
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(prog="worldmodels")
+    subparsers = parser.add_subparsers(dest="command", required=True)
+    smoke = subparsers.add_parser("smoke", help="run a synthetic end-to-end smoke test")
+    smoke.add_argument("--steps", type=int, default=30)
+    smoke.add_argument("--episodes", type=int, default=3)
+    smoke.add_argument("--episode-steps", type=int, default=8)
+    smoke.add_argument("--seed", type=int, default=0)
+    smoke.add_argument("--device", default="cpu")
+    smoke.add_argument("--output")
+    smoke.set_defaults(handler=run_smoke)
+
+    train = subparsers.add_parser("train", help="train a predictor from a latent cache")
+    train.add_argument("--cache", required=True, help="latent trajectory cache directory")
+    train.add_argument("--output", required=True, help="output checkpoint path")
+    train.add_argument("--steps", type=int, default=10_000)
+    train.add_argument("--batch-size", type=int, default=64)
+    train.add_argument("--num-workers", type=int, default=0)
+    train.add_argument("--horizons", type=int, nargs="+", default=[1, 2, 4, 8, 16])
+    train.add_argument("--model-dim", type=int, default=256)
+    train.add_argument("--action-heads", type=int, default=4)
+    train.add_argument("--action-layers", type=int, default=2)
+    train.add_argument("--predictor-layers", type=int, default=4)
+    train.add_argument("--dropout", type=float, default=0.0)
+    train.add_argument("--learning-rate", type=float, default=3e-4)
+    train.add_argument("--variance-warmup-steps", type=int, default=10)
+    train.add_argument("--grad-clip", type=float, default=1.0)
+    train.add_argument("--seed", type=int, default=0)
+    train.add_argument("--device", default="auto")
+    train.set_defaults(handler=run_train)
+
+    validate = subparsers.add_parser(
+        "validate",
+        help="evaluate a checkpoint on a held-out latent cache",
+    )
+    validate.add_argument("--checkpoint", required=True)
+    validate.add_argument("--cache", required=True)
+    validate.add_argument("--reference-cache")
+    validate.add_argument("--output", help="optional JSON report path")
+    validate.add_argument("--batch-size", type=int, default=64)
+    validate.add_argument("--num-workers", type=int, default=0)
+    validate.add_argument("--max-reference-states", type=int, default=10_000)
+    validate.add_argument("--reference-chunk-size", type=int, default=4096)
+    validate.add_argument("--threshold-quantile", type=float, default=0.85)
+    validate.add_argument("--divergence-quantile", type=float, default=0.85)
+    validate.add_argument("--compare-iterated", action="store_true")
+    validate.add_argument(
+        "--robustness",
+        action="store_true",
+        help="evaluate clean, reversed-action, and noisy-state uncertainty regimes",
+    )
+    validate.add_argument("--ood-noise-std", type=float, default=1.0)
+    validate.add_argument("--seed", type=int, default=0)
+    validate.add_argument("--device", default="auto")
+    validate.set_defaults(handler=run_validate)
+
+    prepare_ogbench = subparsers.add_parser(
+        "prepare-ogbench",
+        help="download official OGBench NPZ files and create CRC-checked memmaps",
+    )
+    prepare_ogbench.add_argument("--env", required=True)
+    prepare_ogbench.add_argument("--dataset-dir", default="data/ogbench")
+    prepare_ogbench.add_argument("--memmap-dir", default="data/ogbench-mmap")
+    prepare_ogbench.add_argument(
+        "--check-env",
+        action="store_true",
+        help="also construct the environment and perform one reset/step check",
+    )
+    prepare_ogbench.add_argument("--output")
+    prepare_ogbench.add_argument("--seed", type=int, default=0)
+    prepare_ogbench.set_defaults(handler=run_prepare_ogbench)
+
+    cache_ogbench = subparsers.add_parser(
+        "cache-ogbench",
+        help="extract V-JEPA 2.1 latents from OGBench datasets",
+    )
+    cache_ogbench.add_argument("--env", required=True)
+    cache_ogbench.add_argument("--encoder-checkpoint", required=True)
+    cache_ogbench.add_argument("--train-output", required=True)
+    cache_ogbench.add_argument("--validation-output", required=True)
+    cache_ogbench.add_argument("--vjepa-model", default="large")
+    cache_ogbench.add_argument("--vjepa-repo", default="facebookresearch/vjepa2")
+    cache_ogbench.add_argument("--pooler-checkpoint")
+    cache_ogbench.add_argument("--pooler-output")
+    cache_ogbench.add_argument("--latent-tokens", type=int, default=16)
+    cache_ogbench.add_argument("--latent-dim", type=int, default=384)
+    cache_ogbench.add_argument("--pooler-heads", type=int, default=8)
+    cache_ogbench.add_argument("--pooler-layers", type=int, default=2)
+    cache_ogbench.add_argument("--encoder-dtype", default="float32")
+    cache_ogbench.add_argument("--batch-size", type=int, default=64)
+    cache_ogbench.add_argument("--shard-size", type=int, default=64)
+    cache_ogbench.add_argument("--max-trajectories", type=int)
+    cache_ogbench.add_argument(
+        "--resume",
+        action="store_true",
+        help="append to an existing cache and skip its completed trajectories",
+    )
+    cache_ogbench.add_argument("--dataset-dir")
+    cache_ogbench.add_argument("--use-memmap-dataset", action="store_true")
+    cache_ogbench.add_argument("--regular-dataset", action="store_true")
+    cache_ogbench.add_argument("--seed", type=int, default=0)
+    cache_ogbench.add_argument("--device", default="auto")
+    cache_ogbench.set_defaults(handler=run_cache_ogbench)
+
+    eval_ogbench_curve = subparsers.add_parser(
+        "eval-ogbench-curve",
+        help="measure one-step MPC success across target lookahead horizons",
+    )
+    eval_ogbench_curve.add_argument("--checkpoint", required=True)
+    eval_ogbench_curve.add_argument("--encoder-checkpoint", required=True)
+    eval_ogbench_curve.add_argument("--pooler-checkpoint", required=True)
+    eval_ogbench_curve.add_argument("--env", required=True)
+    eval_ogbench_curve.add_argument("--lookaheads", type=int, nargs="+", default=[5, 10, 20, 35, 50])
+    eval_ogbench_curve.add_argument("--output")
+    eval_ogbench_curve.add_argument("--episodes", type=int, default=10)
+    eval_ogbench_curve.add_argument("--max-steps", type=int, default=50)
+    eval_ogbench_curve.add_argument("--task-ids", type=int, nargs="+", default=[1])
+    eval_ogbench_curve.add_argument("--candidates", type=int)
+    eval_ogbench_curve.add_argument("--iterations", type=int)
+    eval_ogbench_curve.add_argument("--elites", type=int)
+    eval_ogbench_curve.add_argument("--execute-steps", type=int)
+    eval_ogbench_curve.add_argument("--uncertainty-penalty", type=float)
+    eval_ogbench_curve.add_argument("--min-trusted-steps", type=int)
+    eval_ogbench_curve.add_argument("--max-reference-states", type=int, default=10_000)
+    eval_ogbench_curve.add_argument("--vjepa-model", default="large")
+    eval_ogbench_curve.add_argument("--vjepa-repo", default="facebookresearch/vjepa2")
+    eval_ogbench_curve.add_argument("--pooler-heads", type=int, default=8)
+    eval_ogbench_curve.add_argument("--pooler-layers", type=int, default=2)
+    eval_ogbench_curve.add_argument("--encoder-dtype", default="float32")
+    eval_ogbench_curve.add_argument("--seed", type=int, default=0)
+    eval_ogbench_curve.add_argument("--device", default="auto")
+    eval_ogbench_curve.set_defaults(handler=run_eval_ogbench_curve)
+
+    generate_metaworld = subparsers.add_parser(
+        "generate-metaworld-data",
+        help="generate deterministic expert demonstrations for the Meta-World custom-16 suite",
+    )
+    generate_metaworld.add_argument("--output", required=True)
+    generate_metaworld.add_argument("--tasks", nargs="+")
+    generate_metaworld.add_argument("--episodes-per-task", type=int, default=50)
+    generate_metaworld.add_argument("--max-steps", type=int, default=200)
+    generate_metaworld.add_argument("--image-size", type=int, default=256)
+    generate_metaworld.add_argument("--max-attempts", type=int, default=5)
+    generate_metaworld.add_argument("--seed", type=int, default=0)
+    generate_metaworld.add_argument(
+        "--resume",
+        action="store_true",
+        help="skip successful episodes already recorded in index.json",
+    )
+    generate_metaworld.set_defaults(handler=run_generate_metaworld_data)
+
+    cache_metaworld = subparsers.add_parser(
+        "cache-metaworld",
+        help="encode Meta-World expert demonstrations and goal frames as latent caches",
+    )
+    cache_metaworld.add_argument("--raw-dir", required=True)
+    cache_metaworld.add_argument("--output", required=True)
+    cache_metaworld.add_argument("--goal-output", required=True)
+    cache_metaworld.add_argument("--encoder-checkpoint", required=True)
+    cache_metaworld.add_argument("--pooler-checkpoint", required=True)
+    cache_metaworld.add_argument("--tasks", nargs="+")
+    cache_metaworld.add_argument("--max-episodes-per-task", type=int)
+    cache_metaworld.add_argument("--vjepa-model", default="large")
+    cache_metaworld.add_argument("--vjepa-repo", default="facebookresearch/vjepa2")
+    cache_metaworld.add_argument("--latent-tokens", type=int, default=16)
+    cache_metaworld.add_argument("--latent-dim", type=int, default=384)
+    cache_metaworld.add_argument("--pooler-heads", type=int, default=8)
+    cache_metaworld.add_argument("--pooler-layers", type=int, default=2)
+    cache_metaworld.add_argument("--encoder-dtype", default="float32")
+    cache_metaworld.add_argument("--batch-size", type=int, default=64)
+    cache_metaworld.add_argument("--shard-size", type=int, default=64)
+    cache_metaworld.add_argument(
+        "--resume",
+        action="store_true",
+        help="skip successful raw episodes already stored in the latent cache",
+    )
+    cache_metaworld.add_argument("--seed", type=int, default=0)
+    cache_metaworld.add_argument("--device", default="auto")
+    cache_metaworld.set_defaults(handler=run_cache_metaworld)
+
+    eval_ogbench = subparsers.add_parser(
+        "eval-ogbench",
+        help="evaluate a checkpoint with closed-loop OGBench planning",
+    )
+    eval_ogbench.add_argument("--checkpoint", required=True)
+    eval_ogbench.add_argument("--encoder-checkpoint", required=True)
+    eval_ogbench.add_argument("--pooler-checkpoint", required=True)
+    eval_ogbench.add_argument("--env", required=True)
+    eval_ogbench.add_argument("--reference-cache")
+    eval_ogbench.add_argument("--preset", default="adaptive_dual")
+    eval_ogbench.add_argument("--output")
+    eval_ogbench.add_argument("--episodes", type=int, default=10)
+    eval_ogbench.add_argument("--max-steps", type=int, default=50)
+    eval_ogbench.add_argument("--task-ids", type=int, nargs="+", default=[1])
+    eval_ogbench.add_argument("--candidates", type=int)
+    eval_ogbench.add_argument("--iterations", type=int)
+    eval_ogbench.add_argument("--elites", type=int)
+    eval_ogbench.add_argument("--execute-steps", type=int)
+    eval_ogbench.add_argument("--uncertainty-penalty", type=float)
+    eval_ogbench.add_argument("--min-trusted-steps", type=int)
+    eval_ogbench.add_argument("--stop-threshold", type=float)
+    eval_ogbench.add_argument("--max-reference-states", type=int, default=10_000)
+    eval_ogbench.add_argument("--vjepa-model", default="large")
+    eval_ogbench.add_argument("--vjepa-repo", default="facebookresearch/vjepa2")
+    eval_ogbench.add_argument("--pooler-heads", type=int, default=8)
+    eval_ogbench.add_argument("--pooler-layers", type=int, default=2)
+    eval_ogbench.add_argument("--encoder-dtype", default="float32")
+    eval_ogbench.add_argument("--seed", type=int, default=0)
+    eval_ogbench.add_argument("--device", default="auto")
+    eval_ogbench.set_defaults(handler=run_eval_ogbench)
+
+    eval_metaworld = subparsers.add_parser(
+        "eval-metaworld",
+        help="evaluate a checkpoint with closed-loop Meta-World planning",
+    )
+    eval_metaworld.add_argument("--checkpoint", required=True)
+    eval_metaworld.add_argument("--encoder-checkpoint", required=True)
+    eval_metaworld.add_argument("--pooler-checkpoint", required=True)
+    eval_metaworld.add_argument("--tasks", nargs="+", required=True)
+    eval_metaworld.add_argument(
+        "--goal-latents",
+        required=True,
+        help="trusted .pt file mapping tasks to goal latents shaped [N, D] or [episodes, N, D]",
+    )
+    eval_metaworld.add_argument("--reference-cache")
+    eval_metaworld.add_argument("--preset", default="adaptive_dual")
+    eval_metaworld.add_argument("--output")
+    eval_metaworld.add_argument("--episodes", type=int, default=10)
+    eval_metaworld.add_argument("--max-steps", type=int, default=50)
+    eval_metaworld.add_argument("--candidates", type=int)
+    eval_metaworld.add_argument("--iterations", type=int)
+    eval_metaworld.add_argument("--elites", type=int)
+    eval_metaworld.add_argument("--execute-steps", type=int)
+    eval_metaworld.add_argument("--uncertainty-penalty", type=float)
+    eval_metaworld.add_argument("--min-trusted-steps", type=int)
+    eval_metaworld.add_argument("--stop-threshold", type=float)
+    eval_metaworld.add_argument("--max-reference-states", type=int, default=10_000)
+    eval_metaworld.add_argument("--vjepa-model", default="large")
+    eval_metaworld.add_argument("--vjepa-repo", default="facebookresearch/vjepa2")
+    eval_metaworld.add_argument("--pooler-heads", type=int, default=8)
+    eval_metaworld.add_argument("--pooler-layers", type=int, default=2)
+    eval_metaworld.add_argument("--encoder-dtype", default="float32")
+    eval_metaworld.add_argument("--seed", type=int, default=0)
+    eval_metaworld.add_argument("--device", default="auto")
+    eval_metaworld.set_defaults(handler=run_eval_metaworld)
+
+    sweep = subparsers.add_parser(
+        "sweep",
+        help="run resumable multi-seed benchmark presets and aggregate mean/std metrics",
+    )
+    sweep.add_argument("--benchmark", choices=("ogbench", "metaworld"), required=True)
+    sweep.add_argument("--checkpoint", required=True)
+    sweep.add_argument("--encoder-checkpoint", required=True)
+    sweep.add_argument("--pooler-checkpoint", required=True)
+    sweep.add_argument("--env")
+    sweep.add_argument("--tasks", nargs="+")
+    sweep.add_argument("--goal-latents")
+    sweep.add_argument("--reference-cache")
+    sweep.add_argument(
+        "--presets",
+        nargs="+",
+        default=[
+            "adaptive_dual",
+            "adaptive_aleatoric",
+            "adaptive_no_inverse",
+            "fixed_jump_8",
+            "fixed_jump_16",
+            "one_step_mpc_5",
+            "one_step_mpc_30",
+        ],
+    )
+    sweep.add_argument("--seeds", type=int, nargs="+", default=[0, 1, 2, 3, 4])
+    sweep.add_argument("--output", required=True)
+    sweep.add_argument("--episodes", type=int, default=10)
+    sweep.add_argument("--max-steps", type=int, default=50)
+    sweep.add_argument("--task-ids", type=int, nargs="+", default=[1])
+    sweep.add_argument("--candidates", type=int)
+    sweep.add_argument("--iterations", type=int)
+    sweep.add_argument("--elites", type=int)
+    sweep.add_argument("--execute-steps", type=int)
+    sweep.add_argument("--uncertainty-penalty", type=float)
+    sweep.add_argument("--min-trusted-steps", type=int)
+    sweep.add_argument("--stop-threshold", type=float)
+    sweep.add_argument(
+        "--measure-flops",
+        action="store_true",
+        help="count predictor and encoder FLOPs; measured wall time includes counter overhead",
+    )
+    sweep.add_argument("--max-reference-states", type=int, default=10_000)
+    sweep.add_argument("--vjepa-model", default="large")
+    sweep.add_argument("--vjepa-repo", default="facebookresearch/vjepa2")
+    sweep.add_argument("--pooler-heads", type=int, default=8)
+    sweep.add_argument("--pooler-layers", type=int, default=2)
+    sweep.add_argument("--encoder-dtype", default="float32")
+    sweep.add_argument("--device", default="auto")
+    sweep.set_defaults(handler=run_sweep)
+    args = parser.parse_args()
+    print(json.dumps(args.handler(args), indent=2))
+
+
+if __name__ == "__main__":
+    main()
