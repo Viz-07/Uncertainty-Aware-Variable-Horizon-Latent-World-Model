@@ -45,6 +45,20 @@ class SmokeCommandTests(unittest.TestCase):
         self.assertIn("mean_planning_ms", payload["evaluation"])
 
 
+class ColabNotebookTests(unittest.TestCase):
+    def test_canary_notebook_is_valid_and_compiles(self) -> None:
+        root = Path(__file__).resolve().parents[1]
+        notebook = json.loads(
+            (root / "notebooks" / "colab_canary.ipynb").read_text(encoding="utf-8")
+        )
+        code_cells = [
+            cell for cell in notebook["cells"] if cell["cell_type"] == "code"
+        ]
+        self.assertGreaterEqual(len(code_cells), 7)
+        for index, cell in enumerate(code_cells):
+            compile("".join(cell["source"]), f"colab-cell-{index}", "exec")
+
+
 class TrainCommandTests(unittest.TestCase):
     def test_cache_training_writes_reproducible_checkpoint_metadata(self) -> None:
         root = Path(__file__).resolve().parents[1]

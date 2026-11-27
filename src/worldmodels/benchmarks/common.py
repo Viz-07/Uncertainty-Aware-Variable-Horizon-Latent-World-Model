@@ -153,6 +153,20 @@ def _episode_ranges(
         start = stop + 2
 
 
+def transition_dataset_episode_ranges(
+    dataset: Mapping[str, Any],
+) -> Iterator[tuple[int, int]]:
+    terminals = torch.as_tensor(dataset["terminals"]).bool().tolist()
+    valids = None
+    if "next_observations" not in dataset:
+        if "valids" not in dataset:
+            raise ValueError("compact datasets must provide valids")
+        valids = torch.as_tensor(dataset["valids"]).bool().tolist()
+        if len(valids) != len(terminals):
+            raise ValueError("valids must align with dataset transitions")
+    return _episode_ranges(terminals, valids)
+
+
 def iter_transition_dataset_trajectories(
     dataset: Mapping[str, Any],
     encoder: BatchEncoder,

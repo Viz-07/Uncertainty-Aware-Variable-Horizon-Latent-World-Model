@@ -27,6 +27,8 @@ This matrix separates implemented mechanisms from established findings. A claim 
 - Thresholds are fitted on calibration only; test diagnostics and planning use fixed thresholds.
 - Calibration reports include Gaussian NLL, reliability bins, ECE, interval coverage, and whole-cluster bootstrap confidence intervals.
 - Multi-seed model ablations require separately trained per-seed checkpoints; sweeps record checkpoint/config/split identities and can attach matching validation evidence.
+- Action-supervised pooler fitting and representation probes use training trajectories only; separate train and official-validation caches are supported without split overlap.
+- The Colab canary pre-registers action-sensitivity and non-collapse gates, compares random and action-supervised poolers, and keeps calibration/direct-jump diagnostics separate from final research gates.
 
 These are implementation and protocol properties, not scientific findings. The historical smoke numbers above predate the corrected protocol and must not be reused as benchmark evidence.
 

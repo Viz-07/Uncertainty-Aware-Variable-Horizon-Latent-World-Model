@@ -181,6 +181,132 @@ def run_smoke(args: argparse.Namespace) -> dict[str, object]:
     }
 
 
+def run_train_pooler(args: argparse.Namespace) -> dict[str, object]:
+    from .benchmarks.ogbench import load_ogbench_memmap_dataset
+    from .encoder import CrossAttentionPooler
+    from .representation import train_action_supervised_pooler
+    from .vjepa import load_vjepa2_1_backbone
+
+    if args.steps < 1 or args.batch_size < 1:
+        raise ValueError("steps and batch-size must be positive")
+    if args.max_trajectories is not None and args.max_trajectories < 1:
+        raise ValueError("max-trajectories must be positive")
+    if not 0.0 <= args.calibration_fraction <= 1.0:
+        raise ValueError("calibration-fraction must be in [0, 1]")
+    random_output = Path(args.random_output)
+    supervised_output = Path(args.output)
+    if random_output.resolve() == supervised_output.resolve():
+        raise ValueError("random and supervised pooler outputs must be different")
+    dtype_name = args.encoder_dtype.removeprefix("torch.")
+    encoder_dtypes = {
+        "float16": torch.float16,
+        "bfloat16": torch.bfloat16,
+        "float32": torch.float32,
+    }
+    if dtype_name not in encoder_dtypes:
+        raise ValueError("encoder-dtype must be float16, bfloat16, or float32")
+    encoder_dtype = encoder_dtypes[dtype_name]
+    set_seed(args.seed)
+    device = _resolve_device(args.device)
+    dataset_root = Path(args.dataset_dir) / args.env
+    dataset = load_ogbench_memmap_dataset(dataset_root)
+    backbone = load_vjepa2_1_backbone(
+        args.vjepa_model,
+        checkpoint=args.encoder_checkpoint,
+        repo_or_dir=args.vjepa_repo,
+        device=device,
+        dtype=encoder_dtype,
+    )
+    pooler = CrossAttentionPooler(
+        latent_tokens=args.latent_tokens,
+        model_dim=args.latent_dim,
+        heads=args.pooler_heads,
+        layers=args.pooler_layers,
+        input_dim=backbone.embed_dim,
+    ).to(device=device, dtype=encoder_dtype)
+    pooler_metadata = {
+        "latent_tokens": args.latent_tokens,
+        "latent_dim": args.latent_dim,
+        "pooler_heads": args.pooler_heads,
+        "pooler_layers": args.pooler_layers,
+        "input_dim": backbone.embed_dim,
+        "dtype": str(encoder_dtype),
+        "initialization": "random",
+        "seed": args.seed,
+    }
+    save_checkpoint(random_output, pooler, metadata=pooler_metadata)
+    metrics = train_action_supervised_pooler(
+        backbone,
+        pooler,
+        dataset,
+        trajectory_id_prefix=f"{args.env}-train",
+        calibration_fraction=args.calibration_fraction,
+        split_seed=args.seed,
+        steps=args.steps,
+        batch_size=args.batch_size,
+        learning_rate=args.learning_rate,
+        grad_clip=args.grad_clip,
+        seed=args.seed,
+        device=device,
+        max_trajectories=args.max_trajectories,
+    )
+    supervised_metadata = {
+        **pooler_metadata,
+        "initialization": "action_supervised",
+        "random_pooler_checkpoint": str(random_output.resolve()),
+        "random_pooler_identity": _sweep_artifact_identity(random_output),
+        "encoder_checkpoint": str(Path(args.encoder_checkpoint).resolve()),
+        "encoder_checkpoint_identity": _sweep_artifact_identity(args.encoder_checkpoint),
+        "dataset_metadata": str((dataset_root / "dataset.json").resolve()),
+        "dataset_identity": _sweep_artifact_identity(dataset_root / "dataset.json"),
+        "env": args.env,
+        "max_trajectories": args.max_trajectories,
+        "training": metrics,
+    }
+    save_checkpoint(supervised_output, pooler, metadata=supervised_metadata)
+    report = {
+        "device": str(device),
+        "env": args.env,
+        "random_pooler": str(random_output.resolve()),
+        "random_pooler_identity": _sweep_artifact_identity(random_output),
+        "supervised_pooler": str(supervised_output.resolve()),
+        "supervised_pooler_identity": _sweep_artifact_identity(supervised_output),
+        "encoder_checkpoint_identity": _sweep_artifact_identity(args.encoder_checkpoint),
+        "dataset_identity": _sweep_artifact_identity(dataset_root / "dataset.json"),
+        "metrics": metrics,
+    }
+    _write_json_report(report, args.report)
+    return report
+
+
+def run_representation_diagnostics(args: argparse.Namespace) -> dict[str, object]:
+    from .representation import evaluate_representation_cache
+
+    if args.projection_dim < 1 or args.max_train_transitions < 1:
+        raise ValueError("projection-dim and max-train-transitions must be positive")
+    if args.max_eval_transitions < 1 or args.ranking_batch_size < 2:
+        raise ValueError("max-eval-transitions must be positive and ranking-batch-size at least two")
+    if args.ridge <= 0.0:
+        raise ValueError("ridge must be positive")
+    device = _resolve_device(args.device)
+    report = evaluate_representation_cache(
+        args.cache,
+        split=args.split,
+        train_cache=args.train_cache,
+        seed=args.seed,
+        projection_dim=args.projection_dim,
+        ridge=args.ridge,
+        max_train_transitions=args.max_train_transitions,
+        max_eval_transitions=args.max_eval_transitions,
+        ranking_batch_size=args.ranking_batch_size,
+        device=device,
+    )
+    report["cache_identity"] = _sweep_artifact_identity(args.cache)
+    report["train_cache_identity"] = _sweep_artifact_identity(args.train_cache or args.cache)
+    _write_json_report(report, args.output)
+    return report
+
+
 def run_train(args: argparse.Namespace) -> dict[str, object]:
     if args.steps < 1 or args.batch_size < 1 or args.num_workers < 0:
         raise ValueError("steps and batch-size must be positive; num-workers nonnegative")
@@ -1501,6 +1627,61 @@ def main() -> None:
     smoke.add_argument("--device", default="cpu")
     smoke.add_argument("--output")
     smoke.set_defaults(handler=run_smoke)
+
+    train_pooler = subparsers.add_parser(
+        "train-pooler",
+        help="train an action-supervised pooler on official OGBench training trajectories",
+    )
+    train_pooler.add_argument("--env", required=True)
+    train_pooler.add_argument("--dataset-dir", required=True)
+    train_pooler.add_argument("--encoder-checkpoint", required=True)
+    train_pooler.add_argument("--random-output", required=True)
+    train_pooler.add_argument("--output", required=True)
+    train_pooler.add_argument("--report")
+    train_pooler.add_argument("--vjepa-model", default="base")
+    train_pooler.add_argument("--vjepa-repo", default="facebookresearch/vjepa2")
+    train_pooler.add_argument("--latent-tokens", type=int, default=16)
+    train_pooler.add_argument("--latent-dim", type=int, default=384)
+    train_pooler.add_argument("--pooler-heads", type=int, default=8)
+    train_pooler.add_argument("--pooler-layers", type=int, default=2)
+    train_pooler.add_argument("--encoder-dtype", default="float32")
+    train_pooler.add_argument("--batch-size", type=int, default=8)
+    train_pooler.add_argument("--steps", type=int, default=300)
+    train_pooler.add_argument("--learning-rate", type=float, default=1e-4)
+    train_pooler.add_argument("--grad-clip", type=float, default=1.0)
+    train_pooler.add_argument("--max-trajectories", type=int, default=32)
+    train_pooler.add_argument("--calibration-fraction", type=float, default=0.2)
+    train_pooler.add_argument("--seed", type=int, default=0)
+    train_pooler.add_argument("--device", default="auto")
+    train_pooler.set_defaults(handler=run_train_pooler)
+
+    representation_diagnostics = subparsers.add_parser(
+        "representation-diagnostics",
+        help="measure leakage-free latent representation quality from a cache",
+    )
+    representation_diagnostics.add_argument("--cache", required=True)
+    representation_diagnostics.add_argument(
+        "--train-cache",
+        help="optional separate cache used to fit representation models on train only",
+    )
+    representation_diagnostics.add_argument(
+        "--split", choices=("train", "calibration", "test"), default="test"
+    )
+    representation_diagnostics.add_argument("--output")
+    representation_diagnostics.add_argument("--projection-dim", type=int, default=256)
+    representation_diagnostics.add_argument("--ridge", type=float, default=1.0)
+    representation_diagnostics.add_argument(
+        "--max-train-transitions", type=int, default=4096
+    )
+    representation_diagnostics.add_argument(
+        "--max-eval-transitions", type=int, default=2048
+    )
+    representation_diagnostics.add_argument(
+        "--ranking-batch-size", type=int, default=128
+    )
+    representation_diagnostics.add_argument("--seed", type=int, default=0)
+    representation_diagnostics.add_argument("--device", default="auto")
+    representation_diagnostics.set_defaults(handler=run_representation_diagnostics)
 
     train = subparsers.add_parser("train", help="train a predictor from a latent cache")
     train.add_argument("--cache", required=True, help="latent trajectory cache directory")

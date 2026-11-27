@@ -33,10 +33,14 @@ class TrajectoryCacheTests(unittest.TestCase):
             self.assertEqual(len(manifest.splits), len(trajectories))
             self.assertEqual(len(manifest.cluster_ids), len(trajectories))
             for index, (expected, actual) in enumerate(zip(trajectories, restored)):
-                self.assertTrue(torch.allclose(expected.latents, actual.latents, atol=1e-3))
+                self.assertTrue(
+                    torch.equal(expected.latents.to(torch.float16), actual.latents)
+                )
                 self.assertTrue(torch.equal(expected.actions, actual.actions))
                 self.assertTrue(torch.equal(expected.valids, actual.valids))
-                self.assertTrue(torch.allclose(expected.goals, actual.goals, atol=1e-3))
+                self.assertTrue(
+                    torch.equal(expected.goals.to(torch.float16), actual.goals)
+                )
                 self.assertEqual(actual.trajectory_id, manifest.trajectory_ids[index])
                 self.assertEqual(actual.split, manifest.splits[index])
                 self.assertEqual(actual.cluster_id, manifest.cluster_ids[index])

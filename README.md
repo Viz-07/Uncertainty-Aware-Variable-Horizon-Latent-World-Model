@@ -43,6 +43,8 @@ The CLI exposes dataset preparation, latent-cache extraction, training, validati
 python -m worldmodels --help
 python -m worldmodels prepare-ogbench --help
 python -m worldmodels cache-ogbench --help
+python -m worldmodels train-pooler --help
+python -m worldmodels representation-diagnostics --help
 python -m worldmodels train --help
 python -m worldmodels validate --help
 python -m worldmodels eval-ogbench-curve --help
@@ -73,6 +75,25 @@ python -m worldmodels train --cache outputs/cache --split train \
   --horizons 1 2 4 8 16 --inverse-dynamics-weight 0 \
   --seed 0 --output checkpoints/no-inverse-0.pt
 ```
+
+### Representation canary
+
+The Colab workflow in `notebooks/colab_canary.ipynb` compares a seeded random pooler with an action-supervised pooler on a deterministic, trajectory-complete cube-single subset. Pooler fitting and representation probes use training trajectories only; official validation trajectories remain test-only. The notebook writes resumable checkpoints, cache manifests, logs, and JSON diagnostics to Drive, and evaluates pre-registered scaling gates without claiming benchmark results.
+
+The equivalent commands are:
+
+```bash
+python -m worldmodels train-pooler --env visual-cube-single-play-v0 \
+  --dataset-dir outputs/ogbench-mmap --encoder-checkpoint weights/vjepa2.pt \
+  --random-output checkpoints/random-pooler.pt \
+  --output checkpoints/action-supervised-pooler.pt \
+  --report outputs/train-pooler.json --max-trajectories 32 --seed 0 --device cuda
+python -m worldmodels representation-diagnostics \
+  --train-cache outputs/train-cache --cache outputs/validation-cache --split test \
+  --output outputs/representation-test.json --device cuda --seed 0
+```
+
+Use `--train-cache` whenever fitting data and official validation data live in separate caches. Diagnostics report adjacent-frame cosine, latent variance/effective rank, action predictability with a shuffled-action control, counterfactual dynamics sensitivity, and next-state ranking. Real canary evidence remains pending until the returned Drive artifacts are inspected.
 
 ### Checkpoint-isolated sweeps
 

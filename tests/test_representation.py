@@ -1,0 +1,193 @@
+import tempfile
+import unittest
+from pathlib import Path
+
+import torch
+from torch import nn
+
+from worldmodels.cache import resolve_trajectory_split, save_trajectory_cache
+from worldmodels.data import Trajectory
+from worldmodels.encoder import CrossAttentionPooler
+from worldmodels.representation import (
+    evaluate_representation_cache,
+    train_action_supervised_pooler,
+)
+
+
+class TinyBackbone(nn.Module):
+    def forward(self, images: torch.Tensor) -> torch.Tensor:
+        flattened = images.flatten(1)
+        return torch.stack((flattened, -flattened), dim=1)
+
+
+def action_trajectories() -> list[Trajectory]:
+    generator = torch.Generator().manual_seed(7)
+    basis = torch.randn(2, 4, generator=generator)
+    basis = basis / basis.norm(dim=-1, keepdim=True).clamp_min(1e-6)
+    control = torch.randn(2, 4, generator=generator) / 2**0.5
+    trajectories = []
+    for index in range(12):
+        actions = torch.randn(10, 2, generator=generator)
+        state = torch.zeros(4)
+        latents = []
+        for action in actions:
+            state = 0.6 * state + action @ control
+            latents.append(state.unsqueeze(0) * basis)
+        split = "train" if index < 8 else "calibration" if index < 10 else "test"
+        trajectories.append(
+            Trajectory(
+                latents=torch.stack(latents),
+                actions=actions,
+                trajectory_id=f"representation-{index}",
+                split=split,
+                cluster_id=f"cluster-{index}",
+            )
+        )
+    return trajectories
+
+
+class RepresentationDiagnosticTests(unittest.TestCase):
+    def test_cache_diagnostics_are_leakage_free_and_action_sensitive(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            cache = Path(directory) / "cache"
+            save_trajectory_cache(action_trajectories(), cache, shard_size=4)
+            report = evaluate_representation_cache(
+                cache,
+                split="test",
+                seed=3,
+                projection_dim=8,
+                max_train_transitions=128,
+                max_eval_transitions=64,
+                ranking_batch_size=16,
+            )
+
+        self.assertEqual(report["protocol"]["fit_split"], "train")
+        self.assertEqual(report["train_trajectories"], 8)
+        self.assertEqual(report["eval_trajectories"], 2)
+        self.assertGreater(report["adjacent_frame"]["count"], 0)
+        self.assertGreater(report["latent_variance"], 0.0)
+        self.assertGreater(report["effective_rank"]["normalized_by_latent_dim"], 0.0)
+        self.assertGreater(
+            report["action_predictability"]["r2"],
+            report["action_predictability"]["shuffled_action_r2"],
+        )
+        self.assertGreater(
+            report["dynamics"]["counterfactual_action_sensitivity"],
+            0.0,
+        )
+        self.assertGreater(
+            report["next_state_ranking"]["top1"],
+            report["next_state_ranking"]["mean_chance_top1"],
+        )
+
+    def test_diagnostics_fit_on_a_separate_train_cache(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            trajectories = action_trajectories()
+            train_cache = root / "train-cache"
+            test_cache = root / "test-cache"
+            save_trajectory_cache(trajectories[:8], train_cache, shard_size=4)
+            save_trajectory_cache(trajectories[10:], test_cache, shard_size=2)
+            report = evaluate_representation_cache(
+                test_cache,
+                train_cache=train_cache,
+                split="test",
+                seed=3,
+                projection_dim=8,
+                max_train_transitions=128,
+                max_eval_transitions=64,
+                ranking_batch_size=16,
+            )
+
+        self.assertEqual(report["train_cache"], str(train_cache.resolve()))
+        self.assertEqual(report["cache"], str(test_cache.resolve()))
+        self.assertEqual(report["train_trajectories"], 8)
+        self.assertEqual(report["eval_trajectories"], 2)
+        self.assertEqual(report["train_transitions"], 72)
+
+    def test_diagnostics_reject_missing_eval_split(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            cache = Path(directory) / "cache"
+            trajectories = action_trajectories()
+            for trajectory in trajectories:
+                trajectory.split = "train"
+            save_trajectory_cache(trajectories, cache, shard_size=4)
+            with self.assertRaisesRegex(ValueError, "nonempty train and eval splits"):
+                evaluate_representation_cache(cache, split="test", projection_dim=8)
+
+
+class ActionSupervisedPoolerTests(unittest.TestCase):
+    def test_training_excludes_calibration_and_updates_pooler(self) -> None:
+        generator = torch.Generator().manual_seed(11)
+        observations = torch.randint(
+            0,
+            256,
+            (16, 2, 2, 3),
+            generator=generator,
+            dtype=torch.uint8,
+        )
+        actions = torch.randn(16, 2, generator=generator)
+        terminals = torch.tensor([False, False, True, True] * 4)
+        valids = torch.tensor([True, True, True, False] * 4)
+        dataset = {
+            "observations": observations,
+            "actions": actions,
+            "terminals": terminals,
+            "valids": valids,
+        }
+        torch.manual_seed(5)
+        pooler = CrossAttentionPooler(
+            latent_tokens=2,
+            model_dim=4,
+            heads=2,
+            layers=1,
+            input_dim=12,
+        )
+        before = {
+            name: parameter.detach().clone()
+            for name, parameter in pooler.named_parameters()
+        }
+        report = train_action_supervised_pooler(
+            TinyBackbone(),
+            pooler,
+            dataset,
+            trajectory_id_prefix="cube-train",
+            calibration_fraction=0.5,
+            split_seed=0,
+            steps=3,
+            batch_size=4,
+            learning_rate=1e-3,
+            grad_clip=1.0,
+            seed=0,
+            device="cpu",
+            max_trajectories=4,
+        )
+
+        expected_splits = [
+            resolve_trajectory_split(
+                f"cube-train-{start:08d}-{stop:08d}",
+                "train",
+                0.5,
+                0,
+            )
+            for start, stop in ((0, 4), (4, 8), (8, 12), (12, 16))
+        ]
+        self.assertEqual(
+            report["train_trajectories"], expected_splits.count("train")
+        )
+        self.assertEqual(
+            report["calibration_trajectories_excluded"],
+            expected_splits.count("calibration"),
+        )
+        self.assertEqual(report["train_transitions"], 3 * expected_splits.count("train"))
+        self.assertTrue(
+            any(
+                not torch.equal(parameter, before[name])
+                for name, parameter in pooler.named_parameters()
+            )
+        )
+        self.assertEqual(report["objective"], "inverse_dynamics_from_adjacent_pooled_latents")
+
+
+if __name__ == "__main__":
+    unittest.main()

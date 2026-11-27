@@ -54,6 +54,24 @@ def _trajectory_id(trajectory: Trajectory) -> str:
     return f"trajectory-{digest.hexdigest()[:32]}"
 
 
+def resolve_trajectory_split(
+    trajectory_id: str,
+    default_split: str,
+    calibration_fraction: float,
+    split_seed: int,
+) -> str:
+    if default_split not in ("train", "calibration", "test"):
+        raise ValueError("default split must be train, calibration, or test")
+    if not 0.0 <= calibration_fraction <= 1.0:
+        raise ValueError("calibration_fraction must be in [0, 1]")
+    if default_split == "train" and calibration_fraction > 0.0:
+        digest = hashlib.sha256(f"{split_seed}:{trajectory_id}".encode("ascii"))
+        bucket = int.from_bytes(digest.digest()[:8], "big") / 2**64
+        if bucket < calibration_fraction:
+            return "calibration"
+    return default_split
+
+
 def _resolve_metadata(
     trajectory: Trajectory,
     default_split: str,
@@ -62,14 +80,12 @@ def _resolve_metadata(
 ) -> tuple[str, str, str]:
     trajectory_id = trajectory.trajectory_id or _trajectory_id(trajectory)
     cluster_id = trajectory.cluster_id or trajectory_id
-    split = trajectory.split
-    if not split:
-        split = default_split
-        if split == "train" and calibration_fraction > 0.0:
-            digest = hashlib.sha256(f"{split_seed}:{trajectory_id}".encode("ascii"))
-            bucket = int.from_bytes(digest.digest()[:8], "big") / 2**64
-            if bucket < calibration_fraction:
-                split = "calibration"
+    split = trajectory.split or resolve_trajectory_split(
+        trajectory_id,
+        default_split,
+        calibration_fraction,
+        split_seed,
+    )
     return trajectory_id, split, cluster_id
 
 
