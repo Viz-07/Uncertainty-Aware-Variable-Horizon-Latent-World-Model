@@ -1,4 +1,5 @@
 import argparse
+import hashlib
 import json
 import tempfile
 import unittest
@@ -224,6 +225,9 @@ class OGBenchEvaluationTests(unittest.TestCase):
                 device="cpu",
             )
 
+            Path(args.encoder_checkpoint).touch()
+            Path(args.pooler_checkpoint).touch()
+
             def fake_evaluation(*args, planner_overrides, **kwargs):
                 lookahead = len(planner_overrides["coarse_schedule"])
                 success_rate = 0.8 if lookahead == 5 else 0.2
@@ -313,11 +317,63 @@ class SweepCommandTests(unittest.TestCase):
             action_heads=2,
             action_layers=1,
             predictor_layers=1,
+            manifold_weight=0.0,
         )
         model = JumpPredictor(config)
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             args = self.make_args(root, "ogbench")
+            checkpoint_mapping = {}
+            validation_mapping = {}
+            for seed in args.seeds:
+                checkpoint_path = root / f"predictor-{seed}.pt"
+                save_checkpoint(
+                    checkpoint_path,
+                    JumpPredictor(config),
+                    metadata={
+                        "seed": seed,
+                        "split": "train",
+                        "model_config": config.__dict__,
+                        "data_config": {"horizons": (1, 2), "max_horizon": 2},
+                    },
+                )
+                checkpoint_mapping[f"adaptive_aleatoric:{seed}"] = str(
+                    checkpoint_path
+                )
+                validation_path = root / f"validation-{seed}.json"
+                validation_path.write_text(
+                    json.dumps(
+                        {
+                            "checkpoint_identity": {
+                                "sha256": hashlib.sha256(
+                                    checkpoint_path.read_bytes()
+                                ).hexdigest()
+                            },
+                            "split": "test",
+                            "stop_threshold_source": "fixed_calibration",
+                            "calibration": {"gaussian_nll": {"mean": 1.0}},
+                            "per_horizon": {
+                                "16": {
+                                    "mean_cosine": 0.5,
+                                    "mean_iterated_cosine": 0.4,
+                                    "mean_improvement": 0.1,
+                                }
+                            },
+                        }
+                    ),
+                    encoding="utf-8",
+                )
+                validation_mapping[f"adaptive_aleatoric:{seed}"] = str(
+                    validation_path
+                )
+            mapping_path = root / "checkpoints.json"
+            mapping_path.write_text(json.dumps(checkpoint_mapping), encoding="utf-8")
+            args.checkpoint_map = str(mapping_path)
+            validation_mapping_path = root / "validation-reports.json"
+            validation_mapping_path.write_text(
+                json.dumps(validation_mapping), encoding="utf-8"
+            )
+            args.validation_report_map = str(validation_mapping_path)
 
             def fake_evaluation(*call_args, **kwargs):
                 seed = kwargs["seed"]
@@ -351,8 +407,8 @@ class SweepCommandTests(unittest.TestCase):
             ):
                 result = run_sweep(args)
                 self.assertEqual(evaluate.call_count, 5)
-                self.assertEqual(load_model.call_count, 1)
-                self.assertEqual(load_encoder.call_count, 1)
+                self.assertEqual(load_model.call_count, 5)
+                self.assertEqual(load_encoder.call_count, 5)
                 self.assertEqual(
                     [call.kwargs["seed"] for call in evaluate.call_args_list],
                     [0, 1, 2, 3, 4],
@@ -366,6 +422,26 @@ class SweepCommandTests(unittest.TestCase):
                 load_encoder.assert_not_called()
 
             self.assertEqual(len(result["runs"]), 5)
+            self.assertEqual(
+                len({run["checkpoint_identity"]["sha256"] for run in result["runs"]}),
+                5,
+            )
+            self.assertEqual(
+                [run["checkpoint_protocol"]["training_seed"] for run in result["runs"]],
+                [0, 1, 2, 3, 4],
+            )
+            self.assertTrue(
+                all(
+                    run["validation_evidence"]["report"]["split"] == "test"
+                    for run in result["runs"]
+                )
+            )
+            self.assertEqual(
+                result["runs"][0]["validation_evidence"]["report"]["per_horizon"][
+                    "16"
+                ]["mean_improvement"],
+                0.1,
+            )
             self.assertEqual(resumed["summary"], result["summary"])
             metrics = result["summary"]["adaptive_aleatoric"]
             self.assertEqual(metrics["seed_count"], 5)
@@ -377,6 +453,41 @@ class SweepCommandTests(unittest.TestCase):
             )
             args.max_steps = 6
             with self.assertRaisesRegex(ValueError, "signature does not match"):
+                run_sweep(args)
+
+    def test_multi_seed_model_ablation_requires_per_seed_checkpoints(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            args = self.make_args(Path(directory), "ogbench")
+            args.presets = ["adaptive_no_inverse"]
+            with self.assertRaisesRegex(ValueError, "adaptive_no_inverse:0"):
+                run_sweep(args)
+
+    def test_model_ablation_rejects_a_checkpoint_with_the_wrong_objective(self) -> None:
+        config = ModelConfig(
+            latent_tokens=2,
+            latent_dim=4,
+            action_dim=2,
+            max_horizon=2,
+            model_dim=8,
+            action_heads=2,
+            action_layers=1,
+            predictor_layers=1,
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            args = self.make_args(Path(directory), "ogbench")
+            args.presets = ["adaptive_no_inverse"]
+            args.seeds = [0]
+            save_checkpoint(
+                Path(args.checkpoint),
+                JumpPredictor(config),
+                metadata={
+                    "seed": 0,
+                    "split": "train",
+                    "model_config": config.__dict__,
+                    "data_config": {"horizons": (1, 2), "max_horizon": 2},
+                },
+            )
+            with self.assertRaisesRegex(ValueError, "inverse_dynamics_weight"):
                 run_sweep(args)
 
     def test_metaworld_sweep_dispatches_tasks_and_goal_file(self) -> None:
@@ -393,6 +504,17 @@ class SweepCommandTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             args = self.make_args(Path(directory), "metaworld")
             args.seeds = [3]
+            args.presets = ["adaptive_dual"]
+            save_checkpoint(
+                Path(args.checkpoint),
+                JumpPredictor(config),
+                metadata={
+                    "seed": 3,
+                    "split": "train",
+                    "model_config": config.__dict__,
+                    "data_config": {"horizons": (1, 2), "max_horizon": 2},
+                },
+            )
             args.measure_flops = True
             report = {
                 "summary": {
@@ -440,14 +562,14 @@ class SweepCommandTests(unittest.TestCase):
             self.assertEqual(evaluate.call_args.args[3], args.goal_latents)
             self.assertEqual(evaluate.call_args.kwargs["seed"], 3)
             self.assertEqual(result["signature"]["benchmark"], "metaworld")
-            self.assertEqual(result["summary"]["adaptive_aleatoric"]["seed_count"], 1)
+            self.assertEqual(result["summary"]["adaptive_dual"]["seed_count"], 1)
             self.assertGreater(result["runs"][0]["total_flops"], 0)
             self.assertEqual(
                 result["runs"][0]["flops_per_episode"],
                 result["runs"][0]["total_flops"] / args.episodes,
             )
             self.assertGreater(
-                result["summary"]["adaptive_aleatoric"]["total_flops"]["mean"],
+                result["summary"]["adaptive_dual"]["total_flops"]["mean"],
                 0,
             )
 

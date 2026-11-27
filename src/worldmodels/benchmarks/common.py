@@ -162,6 +162,9 @@ def iter_transition_dataset_trajectories(
     batch_size: int = 64,
     max_trajectories: int | None = None,
     skip_trajectories: int = 0,
+    trajectory_id_prefix: str = "episode",
+    split: str = "",
+    cluster_id: str = "",
 ) -> Iterator[Trajectory]:
     observations = torch.as_tensor(dataset["observations"])
     actions = torch.as_tensor(dataset["actions"], dtype=torch.float32)
@@ -219,6 +222,9 @@ def iter_transition_dataset_trajectories(
             actions=episode_actions,
             valids=torch.ones(latents.shape[0], dtype=torch.bool),
             goals=goal,
+            trajectory_id=f"{trajectory_id_prefix}-{start:08d}-{stop:08d}",
+            split=split,
+            cluster_id=cluster_id,
         )
     if not produced and skip_trajectories == 0:
         raise ValueError("dataset contains no usable episodes")
@@ -233,6 +239,9 @@ def transition_dataset_trajectories(
     batch_size: int = 64,
     max_trajectories: int | None = None,
     skip_trajectories: int = 0,
+    trajectory_id_prefix: str = "episode",
+    split: str = "",
+    cluster_id: str = "",
 ) -> list[Trajectory]:
     return list(
         iter_transition_dataset_trajectories(
@@ -243,6 +252,9 @@ def transition_dataset_trajectories(
             batch_size=batch_size,
             max_trajectories=max_trajectories,
             skip_trajectories=skip_trajectories,
+            trajectory_id_prefix=trajectory_id_prefix,
+            split=split,
+            cluster_id=cluster_id,
         )
     )
 
@@ -260,6 +272,11 @@ def build_transition_dataset_cache(
     max_trajectories: int | None = None,
     skip_trajectories: int = 0,
     resume: bool = False,
+    trajectory_id_prefix: str = "episode",
+    split: str = "train",
+    cluster_id: str = "",
+    calibration_fraction: float = 0.0,
+    split_seed: int = 0,
 ) -> CacheManifest:
     return save_trajectory_cache(
         iter_transition_dataset_trajectories(
@@ -270,11 +287,17 @@ def build_transition_dataset_cache(
             batch_size=batch_size,
             max_trajectories=max_trajectories,
             skip_trajectories=skip_trajectories,
+            trajectory_id_prefix=trajectory_id_prefix,
+            split=split,
+            cluster_id=cluster_id,
         ),
         cache_dir,
         shard_size=shard_size,
         latent_dtype=latent_dtype,
         resume=resume,
+        split=split,
+        calibration_fraction=calibration_fraction,
+        split_seed=split_seed,
     )
 
 

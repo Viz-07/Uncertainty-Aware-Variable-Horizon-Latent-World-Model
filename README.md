@@ -51,6 +51,53 @@ python -m worldmodels sweep --help
 
 Use the `ogbench`, `metaworld`, or `benchmarks` optional dependency group for the corresponding environment. Long extraction jobs should run one at a time with conservative batch sizes and `--resume`.
 
+### Leakage-free training and calibration
+
+OGBench training trajectories are assigned deterministically to train/calibration splits; official validation trajectories remain test-only. Meta-World fitting is restricted to the 13 training tasks. Production caches should use shard size 64.
+
+```bash
+python -m worldmodels train --cache outputs/cache --split train \
+  --horizons 1 2 4 8 16 --seed 0 --output checkpoints/dual-0.pt
+python -m worldmodels validate --checkpoint checkpoints/dual-0.pt \
+  --cache outputs/cache --reference-cache outputs/cache --split calibration \
+  --output outputs/calibration-0.json
+python -m worldmodels validate --checkpoint checkpoints/dual-0.pt \
+  --cache outputs/cache --reference-cache outputs/cache --split test \
+  --stop-threshold 0.5 --compare-iterated --output outputs/test-0.json
+```
+
+`tau_stop` is fitted only with `--split calibration`. Test and closed-loop evaluation require an explicit finite, nonnegative `--stop-threshold`; reports record whether it was fitted or fixed. Train separate objective ablations instead of reusing the dual checkpoint, for example:
+
+```bash
+python -m worldmodels train --cache outputs/cache --split train \
+  --horizons 1 2 4 8 16 --inverse-dynamics-weight 0 \
+  --seed 0 --output checkpoints/no-inverse-0.pt
+```
+
+### Checkpoint-isolated sweeps
+
+Multi-seed sweeps require a JSON map with an exact `preset:seed` key for every run. Planner-only variants may point to the same checkpoint as `adaptive_dual` for that seed; model-objective variants must use separately trained checkpoints. The sweep validates training seed, split, and objective weights and records SHA-256 identities.
+
+```json
+{
+  "adaptive_dual:0": "checkpoints/dual-0.pt",
+  "adaptive_no_inverse:0": "checkpoints/no-inverse-0.pt",
+  "adaptive_no_uncertainty:0": "checkpoints/dual-0.pt"
+}
+```
+
+```bash
+python -m worldmodels sweep --benchmark ogbench \
+  --env visual-cube-single-play-v0 --task-ids 0 \
+  --checkpoint checkpoints/dual-0.pt \
+  --checkpoint-map outputs/checkpoint-map.json \
+  --validation-report-map outputs/validation-report-map.json \
+  --presets adaptive_dual adaptive_no_inverse adaptive_no_uncertainty \
+  --seeds 0 --stop-threshold 0.5 --output outputs/sweep.json
+```
+
+The optional validation-report map uses the same `preset:seed` keys. Attached reports must match the checkpoint SHA-256 and preserve calibration, direct-versus-iterated, and clustered confidence-interval evidence inside the sweep JSON.
+
 ## Repository layout
 
 - `src/worldmodels/model.py`: variable-step predictor and losses.

@@ -17,6 +17,9 @@ class Trajectory:
     actions: Tensor
     valids: Tensor | None = None
     goals: Tensor | None = None
+    trajectory_id: str = ""
+    split: str = ""
+    cluster_id: str = ""
 
     def __post_init__(self) -> None:
         self.latents = torch.as_tensor(self.latents, dtype=torch.float32)
@@ -37,6 +40,10 @@ class Trajectory:
             self.goals = torch.as_tensor(self.goals, dtype=torch.float32)
             if self.goals.shape != self.latents.shape[1:]:
                 raise ValueError("goals must have shape [N, D]")
+        if not isinstance(self.trajectory_id, str) or not isinstance(self.cluster_id, str):
+            raise TypeError("trajectory_id and cluster_id must be strings")
+        if self.split not in ("", "train", "calibration", "test"):
+            raise ValueError("split must be train, calibration, test, or empty")
 
 
 def _valid_run_lengths(valids: Tensor) -> list[int]:
@@ -90,6 +97,9 @@ def _sample_window(
         "action_mask": action_mask,
         "horizon": torch.tensor(horizon, dtype=torch.long),
         "goal_z": goal,
+        "trajectory_id": trajectory.trajectory_id,
+        "split": trajectory.split,
+        "cluster_id": trajectory.cluster_id,
     }
 
 
@@ -141,18 +151,27 @@ class ShardedLatentDataset(IterableDataset):
         shuffle: bool = True,
         rank: int = 0,
         world_size: int = 1,
+        split: str | None = None,
     ) -> None:
         from .cache import load_cache_manifest
 
         if world_size < 1 or rank < 0 or rank >= world_size:
             raise ValueError("world_size must be positive and rank must be in [0, world_size)")
+        if split not in (None, "train", "calibration", "test"):
+            raise ValueError("split must be train, calibration, test, or None")
         self.cache_dir = Path(cache_dir)
         self.data_config = data_config
         self.seed = seed
         self.shuffle = shuffle
         self.rank = rank
         self.world_size = world_size
+        self.split = split
         self.manifest = load_cache_manifest(self.cache_dir)
+        if split is not None and (
+            self.manifest.version < 2
+            or len(self.manifest.splits) != self.manifest.num_trajectories
+        ):
+            raise ValueError("split filtering requires cache trajectory metadata")
         self._epoch = 0
 
     def __iter__(self) -> Iterator[dict[str, Tensor]]:
@@ -181,6 +200,8 @@ class ShardedLatentDataset(IterableDataset):
             )
             samples = []
             for trajectory_index, trajectory in enumerate(trajectories):
+                if self.split is not None and trajectory.split != self.split:
+                    continue
                 for start, max_horizon in _trajectory_starts(
                     trajectory, self.data_config
                 ):
@@ -222,7 +243,7 @@ def synthetic_trajectories(
     control = torch.randn(action_dim, latent_dim, generator=generator) / action_dim**0.5
     trajectories: list[Trajectory] = []
 
-    for _ in range(num_trajectories):
+    for trajectory_index in range(num_trajectories):
         state = torch.randn(latent_dim, generator=generator)
         actions = torch.randn(trajectory_length, action_dim, generator=generator)
         latents = []
@@ -237,6 +258,9 @@ def synthetic_trajectories(
                 latents=latent_tensor,
                 actions=actions,
                 goals=latent_tensor[-1],
+                trajectory_id=f"synthetic-{seed}-{trajectory_index}",
+                split="train",
+                cluster_id=f"synthetic-{seed}",
             )
         )
     return trajectories

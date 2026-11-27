@@ -71,6 +71,7 @@ class OGBenchCacheCommandTests(unittest.TestCase):
                 batch_size=2,
                 shard_size=1,
                 max_trajectories=None,
+                calibration_fraction=0.25,
                 dataset_dir=None,
                 use_memmap_dataset=False,
                 regular_dataset=False,
@@ -94,9 +95,21 @@ class OGBenchCacheCommandTests(unittest.TestCase):
             self.assertEqual(result["train_manifest"]["latent_dim"], 8)
             self.assertTrue(pooler_output.is_file())
             metadata = json.loads((train_output / "extraction.json").read_text())
+            validation_metadata = json.loads(
+                (validation_output / "extraction.json").read_text()
+            )
             self.assertEqual(metadata["env_name"], args.env)
             self.assertEqual(metadata["pooler_config"]["input_dim"], 4)
             self.assertEqual(metadata["compact_dataset"], True)
+            self.assertNotEqual(metadata, validation_metadata)
+            self.assertEqual(metadata["cache_role"], "train")
+            self.assertEqual(metadata["split"], "train")
+            self.assertEqual(metadata["calibration_fraction"], 0.25)
+            self.assertEqual(metadata["split_seed"], 4)
+            self.assertEqual(validation_metadata["cache_role"], "validation")
+            self.assertEqual(validation_metadata["split"], "test")
+            self.assertEqual(validation_metadata["calibration_fraction"], 0.0)
+            self.assertEqual(validation_metadata["split_seed"], 4)
 
             pooler = CrossAttentionPooler(
                 latent_tokens=2,
@@ -128,6 +141,57 @@ class OGBenchCacheCommandTests(unittest.TestCase):
                 resumed = run_cache_ogbench(args)
             self.assertEqual(resumed["train_manifest"]["num_trajectories"], 1)
             self.assertEqual(resumed["validation_manifest"]["num_trajectories"], 1)
+            self.assertEqual(resumed["validation_manifest"]["splits"], ("test",))
+            self.assertIn(
+                resumed["train_manifest"]["splits"][0], ("train", "calibration")
+            )
+            self.assertEqual(
+                resumed["train_manifest"]["trajectory_ids"][0],
+                f"{args.env}-train-00000000-00000004",
+            )
+
+            args.calibration_fraction = 0.5
+            with (
+                patch(
+                    "worldmodels.benchmarks.ogbench.make_env_and_datasets",
+                    return_value=(environment, dataset, dataset),
+                ),
+                patch(
+                    "worldmodels.vjepa.load_vjepa2_1_backbone",
+                    return_value=TinyBackbone(),
+                ),
+                self.assertRaisesRegex(
+                    ValueError, "resume extraction settings do not match"
+                ),
+            ):
+                run_cache_ogbench(args)
+            args.calibration_fraction = 0.25
+
+            for key, value in (
+                ("cache_role", "train"),
+                ("split", "train"),
+                ("calibration_fraction", 0.25),
+                ("split_seed", 5),
+            ):
+                with self.subTest(field=key):
+                    (validation_output / "extraction.json").write_text(
+                        json.dumps({**validation_metadata, key: value}),
+                        encoding="utf-8",
+                    )
+                    with (
+                        patch(
+                            "worldmodels.benchmarks.ogbench.make_env_and_datasets",
+                            return_value=(environment, dataset, dataset),
+                        ),
+                        patch(
+                            "worldmodels.vjepa.load_vjepa2_1_backbone",
+                            return_value=TinyBackbone(),
+                        ),
+                        self.assertRaisesRegex(
+                            ValueError, "resume extraction settings do not match"
+                        ),
+                    ):
+                        run_cache_ogbench(args)
 
     def test_cache_command_requires_a_pooler_checkpoint_or_output(self) -> None:
         args = argparse.Namespace(
@@ -207,6 +271,7 @@ class MetaWorldDataCommandTests(unittest.TestCase):
                 encoder_dtype="float32",
                 batch_size=2,
                 shard_size=1,
+                calibration_fraction=0.2,
                 seed=4,
                 device="cpu",
             )
@@ -250,6 +315,9 @@ class MetaWorldDataCommandTests(unittest.TestCase):
             self.assertEqual(metadata["max_episodes_per_task"], 2)
             build_cache.assert_called_once()
             self.assertEqual(build_cache.call_args.args[3], ("reach-v3",))
+            self.assertEqual(build_cache.call_args.kwargs["split"], "train")
+            self.assertEqual(build_cache.call_args.kwargs["calibration_fraction"], 0.2)
+            self.assertEqual(build_cache.call_args.kwargs["split_seed"], 4)
             build_goals.assert_called_once()
 
 

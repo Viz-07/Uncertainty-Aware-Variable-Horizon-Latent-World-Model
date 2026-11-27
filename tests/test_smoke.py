@@ -56,6 +56,7 @@ class TrainCommandTests(unittest.TestCase):
             action_dim=3,
             seed=4,
         )
+        trajectories[-1].split = "test"
         with tempfile.TemporaryDirectory() as directory:
             cache_dir = Path(directory) / "cache"
             output = Path(directory) / "runs" / "predictor.pt"
@@ -136,6 +137,10 @@ class TrainCommandTests(unittest.TestCase):
                     str(cache_dir),
                     "--reference-cache",
                     str(cache_dir),
+                    "--split",
+                    "test",
+                    "--stop-threshold",
+                    "0.5",
                     "--output",
                     str(report_path),
                     "--batch-size",
@@ -161,6 +166,8 @@ class TrainCommandTests(unittest.TestCase):
                 {"1", "2"},
             )
             self.assertGreaterEqual(validation_result["stop_threshold"], 0.0)
+            self.assertEqual(validation_result["stop_threshold_source"], "fixed_calibration")
+            self.assertEqual(validation_result["split"], "test")
             self.assertTrue(report_path.is_file())
             self.assertFalse(report_path.with_suffix(".json.tmp").exists())
 

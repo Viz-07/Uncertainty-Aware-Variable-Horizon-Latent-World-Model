@@ -162,14 +162,14 @@ def jump_loss(
     config: ModelConfig,
     train_variance: bool = True,
 ) -> dict[str, Tensor]:
+    if not 0.0 < config.beta_nll <= 1.0:
+        raise ValueError("beta-nll must be in (0, 1]")
     target = batch["z_target"]
     variance = prediction.log_var.exp()
     squared_error = (prediction.mu - target).square()
     if train_variance:
-        nll = variance.pow(config.beta_nll) * (
-            squared_error / (2.0 * variance) + 0.5 * prediction.log_var
-        )
-        regression_loss = nll.mean()
+        nll = 0.5 * (squared_error / variance + prediction.log_var)
+        regression_loss = config.beta_nll * nll.mean()
     else:
         regression_loss = 0.5 * squared_error.mean()
 

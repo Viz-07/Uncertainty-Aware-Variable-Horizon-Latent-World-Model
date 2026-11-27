@@ -153,6 +153,38 @@ class ShardedLatentDatasetTests(unittest.TestCase):
             self.assertEqual(sum(len(batch["z_t"]) for batch in batches), 15)
             self.assertTrue(all(batch["z_t"].shape[1:] == (2, 3) for batch in batches))
 
+    def test_split_filters_are_disjoint_and_preserve_identity(self) -> None:
+        trajectories = self._trajectories(6)
+        expected_ids: dict[str, set[str]] = {"train": set(), "calibration": set(), "test": set()}
+        for index, trajectory in enumerate(trajectories):
+            trajectory.trajectory_id = f"trajectory-{index}"
+            trajectory.split = ("train", "calibration", "test")[index % 3]
+            trajectory.cluster_id = f"cluster-{index % 2}"
+            expected_ids[trajectory.split].add(trajectory.trajectory_id)
+        config = DataConfig(horizons=(1,), max_horizon=1)
+        with tempfile.TemporaryDirectory() as directory:
+            cache_dir = Path(directory) / "cache"
+            save_trajectory_cache(trajectories, cache_dir, shard_size=2)
+            observed_ids: dict[str, set[str]] = {}
+            for split, expected_split_ids in expected_ids.items():
+                samples = list(
+                    ShardedLatentDataset(cache_dir, config, shuffle=False, split=split)
+                )
+                self.assertTrue(samples)
+                self.assertTrue(all(sample["split"] == split for sample in samples))
+                observed_ids[split] = {sample["trajectory_id"] for sample in samples}
+                self.assertEqual(observed_ids[split], expected_split_ids)
+                self.assertTrue(
+                    all(sample["cluster_id"].startswith("cluster-") for sample in samples)
+                )
+            self.assertTrue(
+                observed_ids["train"].isdisjoint(observed_ids["calibration"])
+            )
+            self.assertTrue(observed_ids["train"].isdisjoint(observed_ids["test"]))
+            self.assertTrue(
+                observed_ids["calibration"].isdisjoint(observed_ids["test"])
+            )
+
     def test_sampling_is_reproducible_for_same_seed(self) -> None:
         config = DataConfig(horizons=(1, 2, 4), max_horizon=4)
         with tempfile.TemporaryDirectory() as directory:

@@ -7,18 +7,28 @@ This matrix separates implemented mechanisms from established findings. A claim 
 | Variable horizons improve long-horizon latent prediction | Fixed-horizon 1/2/4/8/16 comparisons; direct-versus-iterated diagnostics; held-out trajectories | Pending; smoke direct jumps underperform iterated rollouts |
 | Uncertainty predicts latent divergence | Calibration-split AUROC > 0.85; reliability bins; NLL; coverage | Below target in smoke run (~0.79) |
 | Uncertainty tracks true prediction error | Calibration-split Pearson r > 0.7 with clustered confidence intervals | Below target in smoke run (~0.51) |
-| Invalid actions are distinguishable from valid actions | Seeded random action corruptions, including horizon 1; AUROC and confidence intervals | Pending protocol fix; reversal gave chance smoke detection |
+| Invalid actions are distinguishable from valid actions | Seeded random action corruptions, including horizon 1; AUROC and confidence intervals | Corruption protocol implemented and tested; real AUROC evidence pending |
 | Latent features retain action-relevant information | Action predictability, counterfactual sensitivity, effective rank, random-pooler control | Pending Colab canary |
 | One-step MPC exhibits horizon collapse | Closed-loop lookaheads 5/10/20/35/50; >75% at L=5 and <35% at L>=20 | Pending |
 | Adaptive horizon improves planning | Equal-wall-clock/equal-FLOP comparisons against fixed and one-step MPC | Pending |
 | Manifold drift improves reliability | Dual versus aleatoric-only uncertainty and planner ablations | Pending |
-| Inverse dynamics improves prediction/planning | Separately trained checkpoints with and without the auxiliary loss | Pending; current preset reuses one checkpoint |
+| Inverse dynamics improves prediction/planning | Separately trained checkpoints with and without the auxiliary loss | Checkpoint isolation implemented and tested; real ablation evidence pending |
 | Variable-step jumps outperform iteration at k=16 | Held-out direct cosine at least 0.15 above 16 iterated one-step rollouts | Below target in smoke run |
 | Results reproduce across tasks and seeds | Five seeds, all OGBench manipulation/navigation tasks, Meta-World 13 train/3 held-out tasks, mean/std and confidence intervals | Pending |
 | Method is computationally worthwhile | Success versus latency, wall time, forward passes, and GPU FLOPs | Infrastructure implemented; real measurements pending |
 | Method compares with strong alternatives | TD-MPC2 and exact MuJoCo oracle-simulator CEM upper bound | Pending |
 | Visual robustness transfers under simulated domain shift | Franka tabletop domain randomization and held-out distractors/lighting/camera shifts | Pending |
 | Release is reproducible | Clean tagged checkout, dependency record, command manifest, checksums, and regenerated summaries | Pending |
+
+## Protocol baseline
+
+- Prediction uses standard beta-weighted Gaussian NLL with beta = 0.5, variance warmup, and bounded log variance.
+- Version-2 caches store deterministic trajectory IDs, train/calibration/test labels, cluster IDs, and compact cloned tensor storage.
+- Thresholds are fitted on calibration only; test diagnostics and planning use fixed thresholds.
+- Calibration reports include Gaussian NLL, reliability bins, ECE, interval coverage, and whole-cluster bootstrap confidence intervals.
+- Multi-seed model ablations require separately trained per-seed checkpoints; sweeps record checkpoint/config/split identities and can attach matching validation evidence.
+
+These are implementation and protocol properties, not scientific findings. The historical smoke numbers above predate the corrected protocol and must not be reused as benchmark evidence.
 
 ## Reporting rules
 

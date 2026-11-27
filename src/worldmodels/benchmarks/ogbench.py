@@ -309,6 +309,11 @@ def build_ogbench_latent_cache(
     max_trajectories: int | None = None,
     skip_trajectories: int = 0,
     resume: bool = False,
+    trajectory_id_prefix: str = "ogbench",
+    split: str = "train",
+    cluster_id: str = "",
+    calibration_fraction: float = 0.0,
+    split_seed: int = 0,
 ) -> CacheManifest:
     return build_transition_dataset_cache(
         dataset,
@@ -322,6 +327,11 @@ def build_ogbench_latent_cache(
         max_trajectories=max_trajectories,
         skip_trajectories=skip_trajectories,
         resume=resume,
+        trajectory_id_prefix=trajectory_id_prefix,
+        split=split,
+        cluster_id=cluster_id,
+        calibration_fraction=calibration_fraction,
+        split_seed=split_seed,
     )
 
 
@@ -400,6 +410,7 @@ def evaluate_ogbench(
             max_reference_states=max_reference_states,
             seed=seed,
             device=device,
+            split="train",
         )
         if preset.use_manifold
         else None

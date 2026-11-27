@@ -11,7 +11,7 @@ from .model import JumpPredictor, jump_loss
 
 def train_steps(
     model: JumpPredictor,
-    batches: Iterable[dict[str, Tensor]],
+    batches: Iterable[dict[str, Tensor | list[str]]],
     optimizer: torch.optim.Optimizer,
     config: TrainingConfig,
     device: torch.device | str,
@@ -34,7 +34,10 @@ def train_steps(
                 raw_batch = next(batch_iterator)
             except StopIteration as error:
                 raise ValueError("training data iterator is empty") from error
-        batch = {name: value.to(device) for name, value in raw_batch.items()}
+        batch = {
+            name: value.to(device) if isinstance(value, Tensor) else value
+            for name, value in raw_batch.items()
+        }
         optimizer.zero_grad(set_to_none=True)
         prediction = model(
             batch["z_t"],

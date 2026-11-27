@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import math
+from collections.abc import Callable, Sequence
+
 import torch
 from torch import Tensor
 
@@ -49,3 +52,205 @@ def select_stop_threshold(uncertainty: Tensor, quantile: float = 0.85) -> float:
     if not 0.0 <= quantile <= 1.0:
         raise ValueError("quantile must be between zero and one")
     return float(torch.quantile(uncertainty.float(), quantile))
+
+
+def _validate_matching_tensors(
+    *tensors: Tensor, names: tuple[str, ...]
+) -> tuple[Tensor, ...]:
+    if any(tensor.is_complex() for tensor in tensors):
+        raise ValueError(f"{', '.join(names)} must be real-valued")
+    if any(tensor.shape != tensors[0].shape for tensor in tensors[1:]):
+        raise ValueError(f"{', '.join(names)} must have matching shapes")
+    if any(tensor.device != tensors[0].device for tensor in tensors[1:]):
+        raise ValueError(f"{', '.join(names)} must be on the same device")
+    if tensors[0].numel() == 0:
+        raise ValueError(f"{', '.join(names)} cannot be empty")
+
+    dtype = tensors[0].dtype
+    for tensor in tensors[1:]:
+        dtype = torch.promote_types(dtype, tensor.dtype)
+    if not dtype.is_floating_point or dtype in (torch.float16, torch.bfloat16):
+        dtype = torch.float32
+    validated = tuple(tensor.to(dtype=dtype) for tensor in tensors)
+    for name, tensor in zip(names, validated, strict=True):
+        if not bool(torch.isfinite(tensor).all()):
+            raise ValueError(f"{name} must contain only finite values")
+    return validated
+
+
+def _validate_positive_integer(value: int, name: str) -> None:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise ValueError(f"{name} must be a positive integer")
+
+
+def gaussian_nll(
+    target: Tensor,
+    mu: Tensor,
+    log_var: Tensor,
+    reduction: str = "mean",
+) -> Tensor:
+    """Return Gaussian NLL per element, with optional mean or sum reduction."""
+    if reduction not in ("none", "mean", "sum"):
+        raise ValueError("reduction must be 'none', 'mean', or 'sum'")
+    target, mu, log_var = _validate_matching_tensors(
+        target, mu, log_var, names=("target", "mu", "log_var")
+    )
+    elementwise = 0.5 * (
+        math.log(2.0 * math.pi) + log_var + (target - mu).square() * torch.exp(-log_var)
+    )
+    if reduction == "none":
+        return elementwise
+    if reduction == "sum":
+        return elementwise.sum()
+    return elementwise.mean()
+
+
+def reliability_bins(
+    predicted_variance: Tensor,
+    squared_error: Tensor,
+    n_bins: int = 10,
+) -> dict[str, Tensor]:
+    """Compare mean predicted variance with mean squared error in equal-width bins."""
+    _validate_positive_integer(n_bins, "n_bins")
+    predicted_variance, squared_error = _validate_matching_tensors(
+        predicted_variance,
+        squared_error,
+        names=("predicted_variance", "squared_error"),
+    )
+    if bool((predicted_variance < 0).any()):
+        raise ValueError("predicted_variance must be non-negative")
+    if bool((squared_error < 0).any()):
+        raise ValueError("squared_error must be non-negative")
+
+    variance = predicted_variance.reshape(-1)
+    error = squared_error.reshape(-1)
+    edges = torch.linspace(
+        float(variance.min()),
+        float(variance.max()),
+        n_bins + 1,
+        dtype=variance.dtype,
+        device=variance.device,
+    )
+    if float(variance.min()) == float(variance.max()):
+        bin_indices = torch.zeros_like(variance, dtype=torch.long)
+    else:
+        bin_indices = torch.bucketize(variance, edges[1:-1], right=True)
+
+    counts = torch.bincount(bin_indices, minlength=n_bins)
+    denominator = counts.clamp_min(1).to(variance.dtype)
+    variance_sums = torch.zeros(
+        n_bins, dtype=variance.dtype, device=variance.device
+    ).index_add_(0, bin_indices, variance)
+    error_sums = torch.zeros(
+        n_bins, dtype=variance.dtype, device=variance.device
+    ).index_add_(0, bin_indices, error)
+    return {
+        "lower": edges[:-1],
+        "upper": edges[1:],
+        "count": counts,
+        "mean_variance": variance_sums / denominator,
+        "mean_squared_error": error_sums / denominator,
+    }
+
+
+def expected_calibration_error(
+    predicted_variance: Tensor,
+    squared_error: Tensor,
+    n_bins: int = 10,
+) -> Tensor:
+    """Return sample-weighted absolute variance/MSE gaps across reliability bins."""
+    bins = reliability_bins(predicted_variance, squared_error, n_bins)
+    sample_count = predicted_variance.numel()
+    weights = bins["count"].to(bins["mean_variance"].dtype) / sample_count
+    return (weights * (bins["mean_variance"] - bins["mean_squared_error"]).abs()).sum()
+
+
+def interval_coverage(
+    target: Tensor,
+    mu: Tensor,
+    log_var: Tensor,
+    z_levels: float | Sequence[float] | Tensor = (1.0, 2.0),
+) -> Tensor:
+    """Return empirical coverage for each Gaussian interval half-width z."""
+    target, mu, log_var = _validate_matching_tensors(
+        target, mu, log_var, names=("target", "mu", "log_var")
+    )
+    levels = torch.as_tensor(z_levels, dtype=target.dtype, device=target.device)
+    if levels.ndim == 0:
+        levels = levels.reshape(1)
+    if levels.ndim != 1 or levels.numel() == 0:
+        raise ValueError("z_levels must be a non-empty one-dimensional sequence")
+    if not bool(torch.isfinite(levels).all()):
+        raise ValueError("z_levels must contain only finite values")
+    if bool((levels <= 0).any()):
+        raise ValueError("z_levels must be strictly positive")
+
+    standardized_error = (target - mu).abs() / torch.exp(0.5 * log_var)
+    covered = standardized_error.reshape(1, -1) <= levels.reshape(-1, 1)
+    return covered.to(target.dtype).mean(dim=1)
+
+
+def cluster_bootstrap_ci(
+    values: Tensor,
+    cluster_labels: Tensor,
+    statistic: Callable[[Tensor], Tensor | float],
+    n_resamples: int = 1000,
+    confidence: float = 0.95,
+    seed: int = 0,
+) -> Tensor:
+    """Return a percentile CI by resampling whole clusters with replacement."""
+    _validate_positive_integer(n_resamples, "n_resamples")
+    if not math.isfinite(confidence) or not 0.0 < confidence < 1.0:
+        raise ValueError("confidence must be strictly between zero and one")
+    if isinstance(seed, bool) or not isinstance(seed, int) or not 0 <= seed < 2**63:
+        raise ValueError("seed must be a non-negative signed 64-bit integer")
+    if values.ndim != 1 or cluster_labels.ndim != 1:
+        raise ValueError("values and cluster_labels must be one-dimensional")
+    if values.shape != cluster_labels.shape:
+        raise ValueError("values and cluster_labels must have matching shapes")
+    if values.device != cluster_labels.device:
+        raise ValueError("values and cluster_labels must be on the same device")
+    if values.numel() == 0:
+        raise ValueError("values and cluster_labels cannot be empty")
+    if cluster_labels.is_complex():
+        raise ValueError("cluster_labels must be real-valued")
+    if cluster_labels.is_floating_point() and not bool(
+        torch.isfinite(cluster_labels).all()
+    ):
+        raise ValueError("cluster_labels must contain only finite values")
+    (values,) = _validate_matching_tensors(values, names=("values",))
+
+    unique_labels, inverse = torch.unique(
+        cluster_labels, sorted=True, return_inverse=True
+    )
+    n_clusters = unique_labels.numel()
+    if n_clusters < 2:
+        raise ValueError("cluster bootstrap requires at least two clusters")
+    cluster_values = [values[inverse == index] for index in range(n_clusters)]
+
+    generator = torch.Generator().manual_seed(seed)
+    draws = torch.randint(
+        n_clusters,
+        (n_resamples, n_clusters),
+        generator=generator,
+    ).to(values.device)
+    estimates: list[Tensor] = []
+    for draw in draws:
+        sample = torch.cat([cluster_values[int(index)] for index in draw])
+        estimate = torch.as_tensor(statistic(sample))
+        if estimate.is_complex():
+            raise ValueError("statistic must return a real scalar")
+        estimate = estimate.detach().to(dtype=torch.float64, device=values.device)
+        if estimate.ndim != 0:
+            raise ValueError("statistic must return a scalar")
+        if not bool(torch.isfinite(estimate)):
+            raise ValueError("statistic must return a finite value")
+        estimates.append(estimate)
+
+    tail_probability = (1.0 - confidence) / 2.0
+    quantiles = torch.tensor(
+        [tail_probability, 1.0 - tail_probability],
+        dtype=torch.float64,
+        device=values.device,
+    )
+    return torch.quantile(torch.stack(estimates), quantiles)

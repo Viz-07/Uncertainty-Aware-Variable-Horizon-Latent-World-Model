@@ -62,16 +62,21 @@ def fit_manifold_index_from_cache(
     chunk_size: int = 4096,
     seed: int = 0,
     device: str | torch.device = "cpu",
+    split: str | None = None,
 ) -> ManifoldIndex:
     from .cache import iter_trajectory_shards
 
     if max_reference_states < 1 or chunk_size < 1:
         raise ValueError("max-reference-states and chunk-size must be positive")
+    if split not in (None, "train", "calibration", "test"):
+        raise ValueError("split must be train, calibration, test, or None")
     generator = torch.Generator().manual_seed(seed)
     reference: Tensor | None = None
     seen = 0
     for trajectories in iter_trajectory_shards(cache_dir):
         for trajectory in trajectories:
+            if split is not None and trajectory.split != split:
+                continue
             latents = trajectory.latents[trajectory.valids].float()
             if latents.shape[0] == 0:
                 continue

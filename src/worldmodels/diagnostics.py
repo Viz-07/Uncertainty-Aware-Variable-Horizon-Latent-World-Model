@@ -8,7 +8,15 @@ import torch
 from torch import Tensor
 from torch.nn import functional as F
 
-from .calibration import auroc, pearson_correlation, select_stop_threshold
+from .calibration import (
+    auroc,
+    cluster_bootstrap_ci,
+    expected_calibration_error,
+    gaussian_nll,
+    pearson_correlation,
+    reliability_bins,
+    select_stop_threshold,
+)
 from .model import JumpPredictor
 from .uncertainty import ManifoldIndex
 
@@ -98,6 +106,82 @@ def _finite_or_none(value: float) -> float | None:
     return value if math.isfinite(value) else None
 
 
+def _corrupt_actions(
+    actions: Tensor,
+    mask: Tensor,
+    horizons: Tensor,
+    generator: torch.Generator,
+) -> Tensor:
+    corrupted = actions.clone()
+    for batch_index, horizon_value in enumerate(horizons.tolist()):
+        horizon = int(horizon_value)
+        if horizon == 1 and mask[batch_index, 0]:
+            while True:
+                replacement = torch.randn(
+                    actions.shape[-1],
+                    dtype=actions.dtype,
+                    device=actions.device,
+                    generator=generator,
+                )
+                if not torch.equal(replacement, actions[batch_index, 0]):
+                    break
+            corrupted[batch_index, 0] = replacement
+        elif horizon > 1:
+            valid_indices = mask[batch_index, :horizon].nonzero(as_tuple=True)[0]
+            if valid_indices.numel() > 1:
+                identity = torch.arange(valid_indices.numel(), device=actions.device)
+                permutation = torch.randperm(
+                    valid_indices.numel(),
+                    device=actions.device,
+                    generator=generator,
+                )
+                while torch.equal(permutation, identity):
+                    permutation = torch.randperm(
+                        valid_indices.numel(),
+                        device=actions.device,
+                        generator=generator,
+                    )
+                corrupted[batch_index, valid_indices] = actions[
+                    batch_index, valid_indices[permutation]
+                ]
+    return torch.where(mask.unsqueeze(-1), corrupted, actions)
+
+
+def _summarize_regime(regime: dict[str, Tensor]) -> dict[str, float | int | None]:
+    return {
+        "count": regime["l2"].numel(),
+        "mean_cosine": float(regime["cosine"].mean()),
+        "mean_l2": float(regime["l2"].mean()),
+        "mean_uncertainty": float(regime["uncertainty"].mean()),
+        "mean_aleatoric_variance": float(regime["aleatoric"].mean()),
+        "mean_manifold_drift": float(regime["drift"].mean()),
+        "mean_inverse_rmse": float(regime["inverse"].mean()),
+        "uncertainty_error_correlation": _finite_or_none(
+            pearson_correlation(regime["uncertainty"], regime["l2"])
+        ),
+    }
+
+
+def _detection_auroc(
+    regimes: dict[str, dict[str, Tensor]],
+    positive_names: tuple[str, ...],
+) -> float | None:
+    scores = torch.cat(
+        [regimes["in_distribution"]["uncertainty"]]
+        + [regimes[name]["uncertainty"] for name in positive_names]
+    )
+    labels = torch.cat(
+        [
+            torch.zeros(regimes["in_distribution"]["uncertainty"].numel()),
+            *[
+                torch.ones(regimes[name]["uncertainty"].numel())
+                for name in positive_names
+            ],
+        ]
+    )
+    return _finite_or_none(auroc(scores, labels.float()))
+
+
 @torch.no_grad()
 def evaluate_uncertainty_regimes(
     model: JumpPredictor,
@@ -107,47 +191,41 @@ def evaluate_uncertainty_regimes(
     manifold_index: ManifoldIndex | None = None,
     ood_noise_std: float = 1.0,
     threshold_quantile: float = 0.85,
+    stop_threshold: float | None = None,
+    seed: int = 0,
 ) -> dict[str, object]:
     if ood_noise_std < 0:
         raise ValueError("ood-noise-std must be nonnegative")
     if not 0.0 <= threshold_quantile <= 1.0:
         raise ValueError("threshold-quantile must be in [0, 1]")
+    generator = torch.Generator(device=torch.device(device)).manual_seed(seed)
     names = ("in_distribution", "shuffled_actions", "ood_state")
+    metric_names = ("cosine", "l2", "uncertainty", "aleatoric", "drift", "inverse")
     values: dict[str, dict[str, list[Tensor]]] = {
-        name: {
-            "cosine": [],
-            "l2": [],
-            "uncertainty": [],
-            "aleatoric": [],
-            "drift": [],
-            "inverse": [],
-        }
-        for name in names
+        name: {metric: [] for metric in (*metric_names, "horizon")} for name in names
     }
     was_training = model.training
     model.eval()
     try:
         for raw_batch in batches:
-            batch = {name: value.to(device) for name, value in raw_batch.items()}
+            batch = {
+                name: value.to(device) if isinstance(value, Tensor) else value
+                for name, value in raw_batch.items()
+            }
             actions = batch["actions"]
             mask = batch["action_mask"]
             horizons = batch["horizon"]
-            positions = torch.arange(
-                actions.shape[1],
-                device=actions.device,
-            ).unsqueeze(0)
-            reverse_indices = (horizons.unsqueeze(1) - 1 - positions).clamp_min(0)
-            reverse_indices = reverse_indices.unsqueeze(-1).expand_as(actions)
-            shuffled_actions = (
-                torch.gather(actions, 1, reverse_indices) * mask.unsqueeze(-1)
+            shuffled_actions = _corrupt_actions(actions, mask, horizons, generator)
+            ood_noise = torch.randn(
+                batch["z_t"].shape,
+                dtype=batch["z_t"].dtype,
+                device=batch["z_t"].device,
+                generator=generator,
             )
             variants = {
                 "in_distribution": (batch["z_t"], actions),
                 "shuffled_actions": (batch["z_t"], shuffled_actions),
-                "ood_state": (
-                    batch["z_t"] + ood_noise_std * torch.randn_like(batch["z_t"]),
-                    actions,
-                ),
+                "ood_state": (batch["z_t"] + ood_noise_std * ood_noise, actions),
             }
             for name, (z_t, variant_actions) in variants.items():
                 prediction = model(z_t, variant_actions, mask, horizons)
@@ -175,6 +253,7 @@ def evaluate_uncertainty_regimes(
                 regime["aleatoric"].append(aleatoric.cpu())
                 regime["drift"].append(drift.cpu())
                 regime["inverse"].append(inverse.cpu())
+                regime["horizon"].append(horizons.cpu())
     finally:
         model.train(was_training)
 
@@ -184,53 +263,161 @@ def evaluate_uncertainty_regimes(
         name: {metric: torch.cat(items) for metric, items in regime.items()}
         for name, regime in values.items()
     }
-    summary: dict[str, object] = {}
-    for name, regime in collected.items():
-        summary[name] = {
-            "count": regime["l2"].numel(),
-            "mean_cosine": float(regime["cosine"].mean()),
-            "mean_l2": float(regime["l2"].mean()),
-            "mean_uncertainty": float(regime["uncertainty"].mean()),
-            "mean_aleatoric_variance": float(regime["aleatoric"].mean()),
-            "mean_manifold_drift": float(regime["drift"].mean()),
-            "mean_inverse_rmse": float(regime["inverse"].mean()),
-            "uncertainty_error_correlation": _finite_or_none(
-                pearson_correlation(regime["uncertainty"], regime["l2"])
+    summary = {name: _summarize_regime(regime) for name, regime in collected.items()}
+    horizon_metrics: dict[str, object] = {}
+    sample_horizons = collected["in_distribution"]["horizon"]
+    for horizon in sorted(sample_horizons.unique().tolist()):
+        selected = sample_horizons == horizon
+        horizon_regimes = {
+            name: {metric: regime[metric][selected] for metric in metric_names}
+            for name, regime in collected.items()
+        }
+        horizon_metrics[str(int(horizon))] = {
+            "count": int(selected.sum()),
+            "regimes": {
+                name: _summarize_regime(regime)
+                for name, regime in horizon_regimes.items()
+            },
+            "shuffled_action_detection_auroc": _detection_auroc(
+                horizon_regimes, ("shuffled_actions",)
+            ),
+            "ood_state_detection_auroc": _detection_auroc(
+                horizon_regimes, ("ood_state",)
+            ),
+            "combined_corruption_detection_auroc": _detection_auroc(
+                horizon_regimes, ("shuffled_actions", "ood_state")
             ),
         }
-
-    def detection_auroc(positive_names: tuple[str, ...]) -> float | None:
-        scores = torch.cat(
-            [collected["in_distribution"]["uncertainty"]]
-            + [collected[name]["uncertainty"] for name in positive_names]
+    if stop_threshold is None:
+        resolved_stop_threshold = select_stop_threshold(
+            collected["in_distribution"]["uncertainty"],
+            threshold_quantile,
         )
-        labels = torch.cat(
-            [
-                torch.zeros(collected["in_distribution"]["uncertainty"].numel()),
-                *[
-                    torch.ones(collected[name]["uncertainty"].numel())
-                    for name in positive_names
-                ],
-            ]
-        )
-        return _finite_or_none(auroc(scores, labels.float()))
+        stop_threshold_source = "in_distribution_validation"
+    else:
+        resolved_stop_threshold = stop_threshold
+        stop_threshold_source = "fixed_calibration"
 
     return {
         "sample_count": sum(
             int(regime["l2"].numel()) for regime in collected.values()
         ),
         "ood_noise_std": ood_noise_std,
+        "corruption_seed": seed,
         "regimes": summary,
-        "shuffled_action_detection_auroc": detection_auroc(("shuffled_actions",)),
-        "ood_state_detection_auroc": detection_auroc(("ood_state",)),
-        "combined_corruption_detection_auroc": detection_auroc(
-            ("shuffled_actions", "ood_state")
+        "per_horizon": horizon_metrics,
+        "shuffled_action_detection_auroc": _detection_auroc(
+            collected, ("shuffled_actions",)
         ),
-        "stop_threshold": select_stop_threshold(
-            collected["in_distribution"]["uncertainty"],
-            threshold_quantile,
+        "ood_state_detection_auroc": _detection_auroc(collected, ("ood_state",)),
+        "combined_corruption_detection_auroc": _detection_auroc(
+            collected, ("shuffled_actions", "ood_state")
         ),
-        "stop_threshold_source": "in_distribution_validation",
+        "stop_threshold": resolved_stop_threshold,
+        "stop_threshold_source": stop_threshold_source,
+    }
+
+
+def _cluster_codes(
+    batch: dict[str, Tensor],
+    offset: int,
+    mapping: dict[str, int],
+) -> Tensor:
+    labels = batch.get("cluster_id")
+    if labels is None:
+        labels = batch.get("trajectory_id")
+    if isinstance(labels, Tensor):
+        labels = labels.tolist()
+    batch_size = batch["z_t"].shape[0]
+    if labels is not None and len(labels) != batch_size:
+        raise ValueError("cluster labels must align with the batch")
+    codes = []
+    for index in range(batch_size):
+        label = None if labels is None else str(labels[index])
+        if not label:
+            label = f"sample-{offset + index}"
+        if label not in mapping:
+            mapping[label] = len(mapping)
+        codes.append(mapping[label])
+    return torch.tensor(codes, dtype=torch.long)
+
+
+def _calibration_report(
+    predicted_variance: Tensor,
+    squared_error: Tensor,
+    nll: Tensor,
+    coverage: Tensor,
+    cluster_codes: Tensor,
+    cosine: Tensor,
+    errors: Tensor,
+    *,
+    bootstrap_resamples: int,
+    bootstrap_confidence: float,
+    seed: int,
+) -> dict[str, object]:
+    bins = reliability_bins(
+        predicted_variance,
+        squared_error,
+        n_bins=min(10, max(1, predicted_variance.numel() // 5)),
+    )
+
+    def bootstrap(values: Tensor) -> dict[str, float] | None:
+        if torch.unique(cluster_codes).numel() < 2:
+            return None
+        interval = cluster_bootstrap_ci(
+            values,
+            cluster_codes,
+            lambda sample: sample.mean(),
+            n_resamples=bootstrap_resamples,
+            confidence=bootstrap_confidence,
+            seed=seed,
+        )
+        return {"lower": float(interval[0]), "upper": float(interval[1])}
+
+    coverage_values = {
+        f"z_{z_level:.6f}": float(values.mean())
+        for z_level, values in zip((1.0, 1.644854, 1.959964), coverage, strict=True)
+    }
+    return {
+        "gaussian_nll": float(nll.mean()),
+        "expected_calibration_error": float(
+            expected_calibration_error(predicted_variance, squared_error)
+        ),
+        "reliability_bins": [
+            {
+                "lower": float(lower),
+                "upper": float(upper),
+                "count": int(count),
+                "mean_variance": float(mean_variance),
+                "mean_squared_error": float(mean_squared_error),
+            }
+            for lower, upper, count, mean_variance, mean_squared_error in zip(
+                bins["lower"],
+                bins["upper"],
+                bins["count"],
+                bins["mean_variance"],
+                bins["mean_squared_error"],
+                strict=True,
+            )
+        ],
+        "interval_coverage": coverage_values,
+        "confidence_intervals": {
+            "gaussian_nll": bootstrap(nll),
+            "mean_cosine": bootstrap(cosine),
+            "mean_l2": bootstrap(errors),
+            **{
+                f"coverage_z_{z_level:.6f}": bootstrap(values)
+                for z_level, values in zip(
+                    (1.0, 1.644854, 1.959964), coverage, strict=True
+                )
+            },
+        },
+        "bootstrap": {
+            "resamples": bootstrap_resamples,
+            "confidence": bootstrap_confidence,
+            "seed": seed,
+            "cluster_count": int(torch.unique(cluster_codes).numel()),
+        },
     }
 
 
@@ -244,21 +431,39 @@ def evaluate_latent_batches(
     compare_iterated: bool = False,
     divergence_quantile: float = 0.85,
     threshold_quantile: float = 0.85,
+    stop_threshold: float | None = None,
+    bootstrap_resamples: int = 200,
+    bootstrap_confidence: float = 0.95,
+    seed: int = 0,
 ) -> dict[str, object]:
     if not 0.0 <= divergence_quantile <= 1.0:
         raise ValueError("divergence-quantile must be in [0, 1]")
     if not 0.0 <= threshold_quantile <= 1.0:
         raise ValueError("threshold-quantile must be in [0, 1]")
+    if bootstrap_resamples < 2:
+        raise ValueError("bootstrap-resamples must be at least two")
+    if not 0.0 < bootstrap_confidence < 1.0:
+        raise ValueError("bootstrap-confidence must be strictly between zero and one")
     was_training = model.training
     model.eval()
     cosine_values: list[Tensor] = []
     error_values: list[Tensor] = []
     uncertainty_values: list[Tensor] = []
     inverse_values: list[Tensor] = []
+    variance_values: list[Tensor] = []
+    squared_error_values: list[Tensor] = []
+    nll_values: list[Tensor] = []
+    coverage_values: list[Tensor] = []
+    cluster_values: list[Tensor] = []
+    cluster_mapping: dict[str, int] = {}
+    sample_offset = 0
     per_horizon: dict[int, dict[str, list[float]]] = {}
     try:
         for raw_batch in batches:
-            batch = {name: value.to(device) for name, value in raw_batch.items()}
+            batch = {
+                name: value.to(device) if isinstance(value, Tensor) else value
+                for name, value in raw_batch.items()
+            }
             prediction = model(
                 batch["z_t"],
                 batch["actions"],
@@ -277,6 +482,35 @@ def evaluate_latent_batches(
                 drift = manifold_index.cosine_drift(prediction.mu)
                 uncertainty = aleatoric + model.config.manifold_weight * drift
             uncertainty_values.append(uncertainty.cpu())
+            variance = prediction.log_var.exp()
+            squared_error = (prediction.mu - target).square()
+            variance_values.append(variance.mean(dim=(1, 2)).cpu())
+            squared_error_values.append(squared_error.mean(dim=(1, 2)).cpu())
+            nll_values.append(
+                gaussian_nll(
+                    target,
+                    prediction.mu,
+                    prediction.log_var,
+                    reduction="none",
+                )
+                .mean(dim=(1, 2))
+                .cpu()
+            )
+            batch_size = target.shape[0]
+            standardized_error = (target - prediction.mu).abs() * torch.exp(
+                -0.5 * prediction.log_var
+            )
+            z_levels = target.new_tensor((1.0, 1.644854, 1.959964)).view(3, 1, 1, 1)
+            coverage_values.append(
+                (standardized_error.unsqueeze(0) <= z_levels)
+                .to(target.dtype)
+                .mean(dim=(2, 3))
+                .cpu()
+            )
+            cluster_values.append(
+                _cluster_codes(batch, sample_offset, cluster_mapping)
+            )
+            sample_offset += batch_size
             mask = batch["action_mask"].unsqueeze(-1)
             squared_inverse = (prediction.inverse_actions - batch["actions"]).square()
             inverse_values.append(
@@ -348,6 +582,24 @@ def evaluate_latent_batches(
             values["mean_iterated_cosine"] = mean(stats["iterated_cosine"])
             values["mean_improvement"] = mean(stats["improvement"])
         horizon_metrics[str(horizon)] = values
+    if stop_threshold is None:
+        resolved_stop_threshold = select_stop_threshold(uncertainty, threshold_quantile)
+        stop_threshold_source = "in_distribution_validation"
+    else:
+        resolved_stop_threshold = stop_threshold
+        stop_threshold_source = "fixed_calibration"
+    calibration = _calibration_report(
+        torch.cat(variance_values),
+        torch.cat(squared_error_values),
+        torch.cat(nll_values),
+        torch.cat(coverage_values, dim=1),
+        torch.cat(cluster_values),
+        cosine,
+        errors,
+        bootstrap_resamples=bootstrap_resamples,
+        bootstrap_confidence=bootstrap_confidence,
+        seed=seed,
+    )
     return {
         "sample_count": cosine.numel(),
         "mean_cosine": float(cosine.mean()),
@@ -361,6 +613,8 @@ def evaluate_latent_batches(
         if divergence_auroc is not None
         else None,
         "divergence_l2_threshold": divergence_threshold,
-        "stop_threshold": select_stop_threshold(uncertainty, threshold_quantile),
+        "stop_threshold": resolved_stop_threshold,
+        "stop_threshold_source": stop_threshold_source,
+        "calibration": calibration,
         "per_horizon": horizon_metrics,
     }

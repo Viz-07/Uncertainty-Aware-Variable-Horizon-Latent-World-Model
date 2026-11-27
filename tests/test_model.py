@@ -3,7 +3,7 @@ import unittest
 import torch
 
 from worldmodels.config import ModelConfig
-from worldmodels.model import JumpPredictor, jump_loss
+from worldmodels.model import JumpPredictor, Prediction, jump_loss
 from worldmodels.uncertainty import ManifoldIndex
 
 
@@ -90,6 +90,42 @@ class JumpPredictorTests(unittest.TestCase):
         losses["loss"].backward()
         self.assertIsNone(self.model.log_var_head.weight.grad)
         self.assertIsNone(self.model.log_var_head.bias.grad)
+
+    def test_beta_nll_matches_hand_computed_value_and_gradient(self) -> None:
+        config = ModelConfig(
+            latent_tokens=1,
+            latent_dim=1,
+            action_dim=1,
+            max_horizon=1,
+            beta_nll=0.5,
+            cosine_weight=0.0,
+            inverse_dynamics_weight=0.0,
+        )
+        prediction = Prediction(
+            mu=torch.tensor([[[2.0]]]),
+            log_var=torch.tensor([[[0.0]]], requires_grad=True),
+            inverse_actions=torch.zeros(1, 1, 1),
+        )
+        batch = {
+            "z_target": torch.zeros(1, 1, 1),
+            "actions": torch.zeros(1, 1, 1),
+            "action_mask": torch.ones(1, 1, dtype=torch.bool),
+        }
+        losses = jump_loss(prediction, batch, config)
+        self.assertAlmostEqual(float(losses["regression"].detach()), 1.0)
+        losses["regression"].backward()
+        self.assertAlmostEqual(float(prediction.log_var.grad), -0.75)
+
+    def test_beta_nll_rejects_invalid_weight(self) -> None:
+        config = ModelConfig(beta_nll=0.0)
+        prediction = self.model(
+            self.batch["z_t"],
+            self.batch["actions"],
+            self.batch["action_mask"],
+            self.batch["horizon"],
+        )
+        with self.assertRaisesRegex(ValueError, "beta-nll"):
+            jump_loss(prediction, self.batch, config)
 
     def test_manifold_drift_detects_off_manifold_states(self) -> None:
         reference = torch.randn(12, 4, 8)

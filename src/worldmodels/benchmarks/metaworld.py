@@ -331,6 +331,7 @@ def iter_metaworld_raw_trajectories(
     batch_size: int = 64,
     max_episodes_per_task: int | None = None,
     skip_trajectories: int = 0,
+    split: str = "",
 ) -> Iterator[Trajectory]:
     if max_episodes_per_task is not None and max_episodes_per_task < 1:
         raise ValueError("max-episodes-per-task must be positive")
@@ -362,6 +363,9 @@ def iter_metaworld_raw_trajectories(
                 actions=actions,
                 valids=torch.ones(latents.shape[0], dtype=torch.bool),
                 goals=goal,
+                trajectory_id=f"{task}-{path.stem}",
+                split=split,
+                cluster_id=task,
             )
 
 
@@ -377,6 +381,9 @@ def build_metaworld_raw_latent_cache(
     latent_dtype: torch.dtype = torch.float16,
     skip_trajectories: int = 0,
     resume: bool = False,
+    split: str = "train",
+    calibration_fraction: float = 0.0,
+    split_seed: int = 0,
 ) -> CacheManifest:
     cache_path = Path(cache_dir)
     if resume and cache_path.exists() and any(cache_path.iterdir()):
@@ -392,11 +399,15 @@ def build_metaworld_raw_latent_cache(
             batch_size=batch_size,
             max_episodes_per_task=max_episodes_per_task,
             skip_trajectories=skip_trajectories,
+            split=split,
         ),
         cache_path,
         shard_size=shard_size,
         latent_dtype=latent_dtype,
         resume=resume,
+        split=split,
+        calibration_fraction=calibration_fraction,
+        split_seed=split_seed,
     )
 
 
@@ -608,6 +619,7 @@ def evaluate_metaworld(
             max_reference_states=max_reference_states,
             seed=seed,
             device=device,
+            split="train",
         )
         if preset.use_manifold
         else None

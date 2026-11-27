@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
+import math
 import time
 from contextlib import nullcontext
 from dataclasses import asdict, replace
@@ -184,6 +186,23 @@ def run_train(args: argparse.Namespace) -> dict[str, object]:
         raise ValueError("steps and batch-size must be positive; num-workers nonnegative")
     if not args.horizons or min(args.horizons) < 1:
         raise ValueError("horizons must contain positive integers")
+    if not 0.0 < args.beta_nll <= 1.0:
+        raise ValueError("beta-nll must be in (0, 1]")
+    if not math.isfinite(args.min_log_var) or not math.isfinite(args.max_log_var):
+        raise ValueError("log-variance bounds must be finite")
+    if args.min_log_var >= args.max_log_var:
+        raise ValueError("min-log-var must be smaller than max-log-var")
+    auxiliary_weights = (
+        args.cosine_weight,
+        args.inverse_dynamics_weight,
+        args.manifold_weight,
+    )
+    if not all(math.isfinite(weight) for weight in auxiliary_weights) or min(
+        auxiliary_weights
+    ) < 0:
+        raise ValueError("auxiliary loss weights must be finite and non-negative")
+    if args.split != "train":
+        raise ValueError("predictor fitting may only use the train split")
     horizons = tuple(sorted(set(args.horizons)))
     max_horizon = horizons[-1]
     cache_path = Path(args.cache)
@@ -201,6 +220,12 @@ def run_train(args: argparse.Namespace) -> dict[str, object]:
         action_layers=args.action_layers,
         predictor_layers=args.predictor_layers,
         dropout=args.dropout,
+        min_log_var=args.min_log_var,
+        max_log_var=args.max_log_var,
+        beta_nll=args.beta_nll,
+        cosine_weight=args.cosine_weight,
+        inverse_dynamics_weight=args.inverse_dynamics_weight,
+        manifold_weight=args.manifold_weight,
     )
     data_config = DataConfig(horizons=horizons, max_horizon=max_horizon)
     training_config = TrainingConfig(
@@ -214,6 +239,7 @@ def run_train(args: argparse.Namespace) -> dict[str, object]:
         data_config,
         seed=args.seed,
         shuffle=True,
+        split=args.split,
     )
     loader = DataLoader(
         dataset,
@@ -238,7 +264,14 @@ def run_train(args: argparse.Namespace) -> dict[str, object]:
         "device": str(device),
         "train_steps": args.steps,
         "cache_path": str(cache_path.resolve()),
+        "cache_identity": _sweep_artifact_identity(cache_path),
         "cache_manifest": asdict(manifest),
+        "split": args.split,
+        "split_trajectory_counts": {
+            name: manifest.splits.count(name)
+            for name in ("train", "calibration", "test")
+        },
+        "loss_protocol": "beta_weighted_gaussian_nll",
         "model_config": asdict(model_config),
         "data_config": asdict(data_config),
         "training_config": asdict(training_config),
@@ -256,12 +289,26 @@ def run_train(args: argparse.Namespace) -> dict[str, object]:
         "cache_shards": manifest.num_shards,
         "metrics": metrics,
         "checkpoint": args.output,
+        "checkpoint_identity": _sweep_artifact_identity(args.output),
+        "split": args.split,
+        "split_trajectory_counts": {
+            name: manifest.splits.count(name)
+            for name in ("train", "calibration", "test")
+        },
     }
 
 
 def run_validate(args: argparse.Namespace) -> dict[str, object]:
     if args.batch_size < 1 or args.num_workers < 0:
         raise ValueError("batch-size must be positive; num-workers nonnegative")
+    if args.split not in ("train", "calibration", "test"):
+        raise ValueError("split must be train, calibration, or test")
+    if args.stop_threshold is not None and (
+        not math.isfinite(args.stop_threshold) or args.stop_threshold < 0.0
+    ):
+        raise ValueError("stop-threshold must be finite and nonnegative")
+    if args.stop_threshold is None and args.split != "calibration":
+        raise ValueError("--stop-threshold is required outside the calibration split")
     set_seed(args.seed)
     device = _resolve_device(args.device)
     payload = load_checkpoint(args.checkpoint)
@@ -298,12 +345,14 @@ def run_validate(args: argparse.Namespace) -> dict[str, object]:
             chunk_size=args.reference_chunk_size,
             seed=args.seed,
             device=device,
+            split="train",
         )
     dataset = ShardedLatentDataset(
         args.cache,
         data_config,
         seed=args.seed,
         shuffle=False,
+        split=args.split,
     )
     loader = DataLoader(
         dataset,
@@ -318,12 +367,26 @@ def run_validate(args: argparse.Namespace) -> dict[str, object]:
         compare_iterated=args.compare_iterated,
         divergence_quantile=args.divergence_quantile,
         threshold_quantile=args.threshold_quantile,
+        stop_threshold=args.stop_threshold,
+        bootstrap_resamples=args.bootstrap_resamples,
+        bootstrap_confidence=args.bootstrap_confidence,
+        seed=args.seed,
     )
+    if args.stop_threshold is None:
+        metrics["stop_threshold_source"] = "calibration_split_fit"
     report: dict[str, object] = {
         **metrics,
         "checkpoint": str(Path(args.checkpoint).resolve()),
+        "checkpoint_identity": _sweep_artifact_identity(args.checkpoint),
+        "checkpoint_metadata": metadata,
         "cache_path": str(Path(args.cache).resolve()),
+        "cache_identity": _sweep_artifact_identity(args.cache),
         "cache_manifest": asdict(manifest),
+        "split": args.split,
+        "split_trajectory_counts": {
+            name: manifest.splits.count(name)
+            for name in ("train", "calibration", "test")
+        },
         "reference_cache": (
             str(Path(args.reference_cache).resolve()) if args.reference_cache else None
         ),
@@ -337,6 +400,7 @@ def run_validate(args: argparse.Namespace) -> dict[str, object]:
             data_config,
             seed=args.seed,
             shuffle=False,
+            split=args.split,
         )
         robustness_loader = DataLoader(
             robustness_dataset,
@@ -350,7 +414,13 @@ def run_validate(args: argparse.Namespace) -> dict[str, object]:
             manifold_index=manifold_index,
             ood_noise_std=args.ood_noise_std,
             threshold_quantile=args.threshold_quantile,
+            stop_threshold=args.stop_threshold,
+            seed=args.seed,
         )
+        if args.stop_threshold is None:
+            report["uncertainty_regimes"]["stop_threshold_source"] = (
+                "calibration_split_fit"
+            )
     if args.output:
         output_path = Path(args.output)
         output_path.parent.mkdir(parents=True, exist_ok=True)
@@ -425,6 +495,20 @@ def run_cache_ogbench(args: argparse.Namespace) -> dict[str, object]:
     validation_output = Path(args.validation_output)
     if train_output.resolve() == validation_output.resolve():
         raise ValueError("train and validation cache directories must be different")
+    cache_policies = {
+        train_output: {
+            "cache_role": "train",
+            "split": "train",
+            "calibration_fraction": args.calibration_fraction,
+            "split_seed": args.seed,
+        },
+        validation_output: {
+            "cache_role": "validation",
+            "split": "test",
+            "calibration_fraction": 0.0,
+            "split_seed": args.seed,
+        },
+    }
     resume = getattr(args, "resume", False)
     cached_trajectories: dict[Path, int] = {}
     for cache_path in (train_output, validation_output):
@@ -484,6 +568,7 @@ def run_cache_ogbench(args: argparse.Namespace) -> dict[str, object]:
         metadata_path = cache_path / "extraction.json"
         if metadata_path.is_file():
             previous = json.loads(metadata_path.read_text(encoding="utf-8"))
+            cache_policy = cache_policies[cache_path]
             if (
                 previous.get("env_name") != args.env
                 or previous.get("vjepa_checkpoint")
@@ -497,6 +582,11 @@ def run_cache_ogbench(args: argparse.Namespace) -> dict[str, object]:
                     else None
                 )
                 or previous.get("memory_mapped_dataset") != args.use_memmap_dataset
+                or previous.get("cache_role") != cache_policy["cache_role"]
+                or previous.get("split") != cache_policy["split"]
+                or previous.get("calibration_fraction")
+                != cache_policy["calibration_fraction"]
+                or previous.get("split_seed") != cache_policy["split_seed"]
             ):
                 raise ValueError("resume extraction settings do not match the existing cache")
     env = None
@@ -523,6 +613,11 @@ def run_cache_ogbench(args: argparse.Namespace) -> dict[str, object]:
             max_trajectories=args.max_trajectories,
             skip_trajectories=cached_trajectories[train_output],
             resume=resume,
+            trajectory_id_prefix=f"{args.env}-train",
+            split="train",
+            cluster_id=args.env,
+            calibration_fraction=args.calibration_fraction,
+            split_seed=args.seed,
         )
         validation_manifest = build_ogbench_latent_cache(
             validation_dataset,
@@ -533,11 +628,16 @@ def run_cache_ogbench(args: argparse.Namespace) -> dict[str, object]:
             max_trajectories=args.max_trajectories,
             skip_trajectories=cached_trajectories[validation_output],
             resume=resume,
+            trajectory_id_prefix=f"{args.env}-validation",
+            split="test",
+            cluster_id=f"{args.env}-validation",
+            calibration_fraction=0.0,
+            split_seed=args.seed,
         )
     finally:
         if env is not None:
             env.close()
-    extraction_metadata = {
+    base_extraction_metadata = {
         "env_name": args.env,
         "compact_dataset": not args.regular_dataset,
         "vjepa_model": args.vjepa_model,
@@ -559,6 +659,10 @@ def run_cache_ogbench(args: argparse.Namespace) -> dict[str, object]:
         "torch_version": str(torch.__version__),
     }
     for cache_path in (train_output, validation_output):
+        extraction_metadata = {
+            **base_extraction_metadata,
+            **cache_policies[cache_path],
+        }
         metadata_path = cache_path / "extraction.json"
         temporary_path = metadata_path.with_suffix(".json.tmp")
         temporary_path.write_text(
@@ -614,6 +718,8 @@ def run_cache_metaworld(args: argparse.Namespace) -> dict[str, object]:
     tasks = tuple(args.tasks) if args.tasks else METAWORLD_TRAIN13
     if not tasks or len(set(tasks)) != len(tasks):
         raise ValueError("at least one unique Meta-World task is required")
+    if any(task not in METAWORLD_TRAIN13 for task in tasks):
+        raise ValueError("Meta-World fitting may only use the 13 training tasks")
     dtype_name = args.encoder_dtype.removeprefix("torch.")
     encoder_dtypes = {
         "float16": torch.float16,
@@ -678,6 +784,8 @@ def run_cache_metaworld(args: argparse.Namespace) -> dict[str, object]:
         "batch_size": args.batch_size,
         "shard_size": args.shard_size,
         "max_episodes_per_task": args.max_episodes_per_task,
+        "calibration_fraction": args.calibration_fraction,
+        "split_seed": args.seed,
         "resume": resume,
         "cached_trajectories_before_run": cached_trajectories,
         "device": str(device),
@@ -696,6 +804,8 @@ def run_cache_metaworld(args: argparse.Namespace) -> dict[str, object]:
             "pooler_config",
             "batch_size",
             "shard_size",
+            "calibration_fraction",
+            "split_seed",
         ):
             if previous.get(key) != metadata[key]:
                 raise ValueError(
@@ -711,6 +821,9 @@ def run_cache_metaworld(args: argparse.Namespace) -> dict[str, object]:
         max_episodes_per_task=args.max_episodes_per_task,
         skip_trajectories=cached_trajectories,
         resume=resume,
+        split="train",
+        calibration_fraction=args.calibration_fraction,
+        split_seed=args.seed,
     )
     goals = build_metaworld_goal_latents(
         args.raw_dir,
@@ -813,6 +926,23 @@ def _write_json_report(report: dict[str, object], output: str | None) -> None:
     report["output"] = str(output_path.resolve())
 
 
+def _evaluation_provenance(args: argparse.Namespace) -> dict[str, object]:
+    metadata = load_checkpoint(args.checkpoint)["metadata"]
+    return {
+        "checkpoint_identity": _sweep_artifact_identity(args.checkpoint),
+        "checkpoint_metadata": metadata,
+        "encoder_checkpoint_identity": _sweep_artifact_identity(
+            args.encoder_checkpoint
+        ),
+        "pooler_checkpoint_identity": _sweep_artifact_identity(args.pooler_checkpoint),
+        "reference_cache_identity": (
+            _sweep_artifact_identity(args.reference_cache)
+            if args.reference_cache
+            else None
+        ),
+    }
+
+
 def run_eval_ogbench(args: argparse.Namespace) -> dict[str, object]:
     from .benchmarks.ogbench import evaluate_ogbench
 
@@ -839,6 +969,8 @@ def run_eval_ogbench(args: argparse.Namespace) -> dict[str, object]:
     report["checkpoint"] = str(Path(args.checkpoint).resolve())
     report["encoder_checkpoint"] = str(Path(args.encoder_checkpoint).resolve())
     report["pooler_checkpoint"] = str(Path(args.pooler_checkpoint).resolve())
+    report.update(_evaluation_provenance(args))
+    report["data_protocol"] = "official_ogbench_validation_test"
     _write_json_report(report, args.output)
     return report
 
@@ -918,6 +1050,8 @@ def run_eval_ogbench_curve(args: argparse.Namespace) -> dict[str, object]:
             and max(long_successes) < 0.35,
         },
     }
+    report.update(_evaluation_provenance(args))
+    report["data_protocol"] = "official_ogbench_validation_test"
     _write_json_report(report, args.output)
     return report
 
@@ -951,20 +1085,182 @@ def run_eval_metaworld(args: argparse.Namespace) -> dict[str, object]:
     report["encoder_checkpoint"] = str(Path(args.encoder_checkpoint).resolve())
     report["pooler_checkpoint"] = str(Path(args.pooler_checkpoint).resolve())
     report["goal_latents"] = str(Path(args.goal_latents).resolve())
+    report.update(_evaluation_provenance(args))
+    report["goal_latents_identity"] = _sweep_artifact_identity(args.goal_latents)
+    report["data_protocol"] = "metaworld_tasks_as_requested"
     _write_json_report(report, args.output)
     return report
 
 
 def _sweep_artifact_identity(path: str | Path) -> dict[str, object]:
     artifact = Path(path)
+    kind = "file"
     if artifact.is_dir():
         artifact = artifact / "manifest.json"
+        kind = "cache_manifest"
     stat = artifact.stat()
+    digest = hashlib.sha256()
+    with artifact.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(8 * 1024 * 1024), b""):
+            digest.update(chunk)
     return {
+        "kind": kind,
         "path": str(artifact.resolve()),
         "size": stat.st_size,
         "mtime_ns": stat.st_mtime_ns,
+        "sha256": digest.hexdigest(),
     }
+
+
+def _load_artifact_mapping(path: str | Path | None) -> dict[str, str]:
+    if path is None:
+        return {}
+    mapping_path = Path(path)
+    payload = json.loads(mapping_path.read_text(encoding="utf-8"))
+    if not isinstance(payload, dict) or not all(
+        isinstance(key, str) and isinstance(value, str) and value
+        for key, value in payload.items()
+    ):
+        raise ValueError("artifact-map must be a JSON object of string paths")
+    resolved = {}
+    for key, value in payload.items():
+        artifact_path = Path(value)
+        if not artifact_path.is_absolute():
+            artifact_path = mapping_path.parent / artifact_path
+        if not artifact_path.is_file():
+            raise ValueError(f"artifact-map path does not exist: {artifact_path}")
+        resolved[key] = str(artifact_path.resolve())
+    return resolved
+
+
+def _validate_sweep_checkpoint(
+    checkpoint_path: str,
+    preset_name: str,
+    seed: int,
+) -> dict[str, object]:
+    from .experiments import get_preset
+
+    preset = get_preset(preset_name)
+    metadata = load_checkpoint(checkpoint_path)["metadata"]
+    if metadata.get("split") != "train":
+        raise ValueError("sweep checkpoints must be fitted on the train split")
+    if metadata.get("seed") != seed:
+        raise ValueError("sweep checkpoint training seed must match its evaluation seed")
+    actual = metadata.get("model_config")
+    if not isinstance(actual, dict):
+        raise TypeError("sweep checkpoint metadata must include model_config")
+    for field in (
+        "beta_nll",
+        "cosine_weight",
+        "inverse_dynamics_weight",
+        "manifold_weight",
+    ):
+        if actual.get(field) != getattr(preset.model, field):
+            raise ValueError(
+                f"checkpoint model protocol does not match preset {preset_name}: {field}"
+            )
+    data_config = metadata.get("data_config")
+    if not isinstance(data_config, dict):
+        raise TypeError("sweep checkpoint metadata must include data_config")
+    horizons = tuple(data_config.get("horizons", ()))
+    if preset_name.startswith("one_step_mpc") and horizons != (1,):
+        raise ValueError("one-step MPC presets require a checkpoint trained only at k=1")
+    return {
+        "training_seed": metadata["seed"],
+        "training_horizons": list(horizons),
+        "model_protocol": {
+            field: actual[field]
+            for field in (
+                "beta_nll",
+                "cosine_weight",
+                "inverse_dynamics_weight",
+                "manifold_weight",
+            )
+        },
+    }
+
+
+def _resolve_sweep_checkpoints(
+    args: argparse.Namespace,
+    presets: tuple[str, ...],
+    seeds: tuple[int, ...],
+) -> dict[tuple[str, int], dict[str, object]]:
+    from .experiments import get_preset
+
+    mapping = _load_artifact_mapping(getattr(args, "checkpoint_map", None))
+    allowed_keys = set(presets) | {f"{preset}:{seed}" for preset in presets for seed in seeds}
+    unknown_keys = set(mapping) - allowed_keys
+    if unknown_keys:
+        raise ValueError(f"unknown checkpoint-map keys: {sorted(unknown_keys)}")
+    assignments: dict[tuple[str, int], dict[str, object]] = {}
+    for preset in presets:
+        for seed in seeds:
+            exact_key = f"{preset}:{seed}"
+            if exact_key in mapping:
+                checkpoint_path = mapping[exact_key]
+                source = "preset_seed"
+            elif preset in mapping and len(seeds) == 1:
+                checkpoint_path = mapping[preset]
+                source = "preset"
+            elif len(seeds) == 1:
+                checkpoint_path = str(Path(args.checkpoint).resolve())
+                source = "fallback"
+            else:
+                raise ValueError(
+                    f"multi-seed sweeps require checkpoint-map key {exact_key}"
+                )
+            assignments[(preset, seed)] = {
+                "path": checkpoint_path,
+                "identity": _sweep_artifact_identity(checkpoint_path),
+                "source": source,
+                "protocol": _validate_sweep_checkpoint(
+                    checkpoint_path,
+                    preset,
+                    seed,
+                ),
+            }
+    for (preset, seed), assignment in assignments.items():
+        if get_preset(preset).requires_separate_checkpoint:
+            continue
+        dual = assignments.get(("adaptive_dual", seed))
+        if dual is not None and assignment["identity"] != dual["identity"]:
+            raise ValueError(
+                f"planner-only preset {preset} must share the adaptive_dual checkpoint for seed {seed}"
+            )
+    return assignments
+
+
+def _resolve_sweep_validation_reports(
+    args: argparse.Namespace,
+    assignments: dict[tuple[str, int], dict[str, object]],
+) -> dict[tuple[str, int], dict[str, object] | None]:
+    mapping = _load_artifact_mapping(getattr(args, "validation_report_map", None))
+    expected_keys = {f"{preset}:{seed}" for preset, seed in assignments}
+    if not mapping:
+        return {key: None for key in assignments}
+    unknown_keys = set(mapping) - expected_keys
+    missing_keys = expected_keys - set(mapping)
+    if unknown_keys or missing_keys:
+        raise ValueError(
+            "validation-report-map keys must exactly match preset:seed assignments"
+        )
+    evidence = {}
+    for (preset, seed), assignment in assignments.items():
+        report_path = mapping[f"{preset}:{seed}"]
+        validation_report = json.loads(Path(report_path).read_text(encoding="utf-8"))
+        checkpoint_identity = validation_report.get("checkpoint_identity", {})
+        if checkpoint_identity.get("sha256") != assignment["identity"]["sha256"]:
+            raise ValueError(
+                f"validation report checkpoint does not match {preset}:{seed}"
+            )
+        for field in ("calibration", "per_horizon", "stop_threshold_source"):
+            if field not in validation_report:
+                raise ValueError(f"validation report is missing {field}")
+        evidence[(preset, seed)] = {
+            "identity": _sweep_artifact_identity(report_path),
+            "report": validation_report,
+        }
+    return evidence
 
 
 def _summarize_sweep_runs(runs: list[dict[str, object]]) -> dict[str, object]:
@@ -1032,11 +1328,21 @@ def run_sweep(args: argparse.Namespace) -> dict[str, object]:
     unknown_presets = set(presets) - set(list_presets())
     if unknown_presets:
         raise ValueError(f"unknown experiment presets: {sorted(unknown_presets)}")
+    assignments = _resolve_sweep_checkpoints(args, presets, seeds)
+    validation_evidence = _resolve_sweep_validation_reports(args, assignments)
     signature = {
         "benchmark": args.benchmark,
         "artifacts": {
             name: _sweep_artifact_identity(getattr(args, name))
-            for name in ("checkpoint", "encoder_checkpoint", "pooler_checkpoint")
+            for name in ("encoder_checkpoint", "pooler_checkpoint")
+        },
+        "checkpoint_assignments": {
+            f"{preset}:{seed}": assignment["identity"]
+            for (preset, seed), assignment in assignments.items()
+        },
+        "validation_reports": {
+            f"{preset}:{seed}": evidence["identity"] if evidence else None
+            for (preset, seed), evidence in validation_evidence.items()
         },
         "reference_cache": (
             _sweep_artifact_identity(args.reference_cache)
@@ -1084,15 +1390,22 @@ def run_sweep(args: argparse.Namespace) -> dict[str, object]:
         if (preset, seed) not in completed
     ]
     if pending:
-        set_seed(seeds[0])
-        setup_started = time.perf_counter()
-        model_config, model, device = _load_evaluation_model(args)
-        encoder = _load_evaluation_encoder(args, model_config, device)
-        report["setup_seconds"] = time.perf_counter() - setup_started
         if args.measure_flops:
             from torch.utils.flop_counter import FlopCounterMode
 
+        model_load_seconds = 0.0
         for preset, seed in pending:
+            assignment = assignments[(preset, seed)]
+            set_seed(seed)
+            load_started = time.perf_counter()
+            model_config, model, device = _load_evaluation_model(
+                argparse.Namespace(
+                    **{**vars(args), "checkpoint": assignment["path"]}
+                )
+            )
+            encoder = _load_evaluation_encoder(args, model_config, device)
+            load_seconds = time.perf_counter() - load_started
+            model_load_seconds += load_seconds
             evaluation_started = time.perf_counter()
             counter = (
                 FlopCounterMode(display=False)
@@ -1141,6 +1454,18 @@ def run_sweep(args: argparse.Namespace) -> dict[str, object]:
                     "benchmark": args.benchmark,
                     "preset": preset,
                     "seed": seed,
+                    "checkpoint": assignment["path"],
+                    "checkpoint_identity": assignment["identity"],
+                    "checkpoint_assignment_source": assignment["source"],
+                    "checkpoint_protocol": assignment["protocol"],
+                    "validation_evidence": validation_evidence[(preset, seed)],
+                    "model_config": asdict(model_config),
+                    "data_protocol": (
+                        "official_ogbench_validation_test"
+                        if args.benchmark == "ogbench"
+                        else "metaworld_tasks_as_requested"
+                    ),
+                    "model_load_seconds": load_seconds,
                     "evaluation_wall_seconds": time.perf_counter()
                     - evaluation_started,
                     "wall_includes_flop_counter": args.measure_flops,
@@ -1157,6 +1482,7 @@ def run_sweep(args: argparse.Namespace) -> dict[str, object]:
                     "report": evaluation,
                 }
             )
+            report["model_load_seconds"] = model_load_seconds
             report["summary"] = _summarize_sweep_runs(runs)
             _write_json_report(report, args.output)
     report["summary"] = _summarize_sweep_runs(runs)
@@ -1178,6 +1504,12 @@ def main() -> None:
 
     train = subparsers.add_parser("train", help="train a predictor from a latent cache")
     train.add_argument("--cache", required=True, help="latent trajectory cache directory")
+    train.add_argument(
+        "--split",
+        choices=("train", "calibration", "test"),
+        default="train",
+        help="cache split to use; fitting only permits train",
+    )
     train.add_argument("--output", required=True, help="output checkpoint path")
     train.add_argument("--steps", type=int, default=10_000)
     train.add_argument("--batch-size", type=int, default=64)
@@ -1188,6 +1520,12 @@ def main() -> None:
     train.add_argument("--action-layers", type=int, default=2)
     train.add_argument("--predictor-layers", type=int, default=4)
     train.add_argument("--dropout", type=float, default=0.0)
+    train.add_argument("--min-log-var", type=float, default=-6.0)
+    train.add_argument("--max-log-var", type=float, default=4.0)
+    train.add_argument("--beta-nll", type=float, default=0.5)
+    train.add_argument("--cosine-weight", type=float, default=0.1)
+    train.add_argument("--inverse-dynamics-weight", type=float, default=0.1)
+    train.add_argument("--manifold-weight", type=float, default=1.0)
     train.add_argument("--learning-rate", type=float, default=3e-4)
     train.add_argument("--variance-warmup-steps", type=int, default=10)
     train.add_argument("--grad-clip", type=float, default=1.0)
@@ -1201,6 +1539,19 @@ def main() -> None:
     )
     validate.add_argument("--checkpoint", required=True)
     validate.add_argument("--cache", required=True)
+    validate.add_argument(
+        "--split",
+        choices=("train", "calibration", "test"),
+        default="test",
+        help="cache split to evaluate",
+    )
+    validate.add_argument(
+        "--stop-threshold",
+        type=float,
+        help="fixed threshold fitted on calibration data; required outside calibration",
+    )
+    validate.add_argument("--bootstrap-resamples", type=int, default=200)
+    validate.add_argument("--bootstrap-confidence", type=float, default=0.95)
     validate.add_argument("--reference-cache")
     validate.add_argument("--output", help="optional JSON report path")
     validate.add_argument("--batch-size", type=int, default=64)
@@ -1213,7 +1564,7 @@ def main() -> None:
     validate.add_argument(
         "--robustness",
         action="store_true",
-        help="evaluate clean, reversed-action, and noisy-state uncertainty regimes",
+        help="evaluate clean, randomly corrupted-action, and noisy-state regimes",
     )
     validate.add_argument("--ood-noise-std", type=float, default=1.0)
     validate.add_argument("--seed", type=int, default=0)
@@ -1256,6 +1607,7 @@ def main() -> None:
     cache_ogbench.add_argument("--batch-size", type=int, default=64)
     cache_ogbench.add_argument("--shard-size", type=int, default=64)
     cache_ogbench.add_argument("--max-trajectories", type=int)
+    cache_ogbench.add_argument("--calibration-fraction", type=float, default=0.1)
     cache_ogbench.add_argument(
         "--resume",
         action="store_true",
@@ -1335,6 +1687,7 @@ def main() -> None:
     cache_metaworld.add_argument("--encoder-dtype", default="float32")
     cache_metaworld.add_argument("--batch-size", type=int, default=64)
     cache_metaworld.add_argument("--shard-size", type=int, default=64)
+    cache_metaworld.add_argument("--calibration-fraction", type=float, default=0.1)
     cache_metaworld.add_argument(
         "--resume",
         action="store_true",
@@ -1416,6 +1769,14 @@ def main() -> None:
     )
     sweep.add_argument("--benchmark", choices=("ogbench", "metaworld"), required=True)
     sweep.add_argument("--checkpoint", required=True)
+    sweep.add_argument(
+        "--checkpoint-map",
+        help="JSON mapping preset or preset:seed to separately trained checkpoints",
+    )
+    sweep.add_argument(
+        "--validation-report-map",
+        help="JSON mapping preset:seed to validation reports with calibration evidence",
+    )
     sweep.add_argument("--encoder-checkpoint", required=True)
     sweep.add_argument("--pooler-checkpoint", required=True)
     sweep.add_argument("--env")
