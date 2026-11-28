@@ -16,7 +16,7 @@ This matrix separates implemented mechanisms from established findings. A claim 
 | Variable-step jumps outperform iteration at k=16 | Held-out direct cosine at least 0.15 above 16 iterated one-step rollouts | Below target in smoke run |
 | Results reproduce across tasks and seeds | Five seeds, all OGBench manipulation/navigation tasks, Meta-World 13 train/3 held-out tasks, mean/std and confidence intervals | Pending |
 | Method is computationally worthwhile | Success versus latency, wall time, forward passes, and GPU FLOPs | Infrastructure implemented; real measurements pending |
-| Method compares with strong alternatives | TD-MPC2 and exact MuJoCo oracle-simulator CEM upper bound | Pending |
+| Method compares with strong alternatives | TD-MPC2 and exact MuJoCo oracle-simulator CEM upper bound | Exact simulator CEM, full state restoration, simulator-step accounting, and real OGBench/Meta-World smoke checks implemented; TD-MPC2 and scientific comparisons pending |
 | Visual robustness transfers under simulated domain shift | Franka tabletop domain randomization and held-out distractors/lighting/camera shifts | Pending |
 | Release is reproducible | Clean tagged checkout, dependency record, command manifest, checksums, and regenerated summaries | Pending |
 

@@ -26,6 +26,7 @@ class PlanResult:
     predictor_flops: int = 0
     iterations_run: int = 0
     deadline_limited: bool = False
+    simulator_steps: int = 0
 
 
 class AdaptiveCEMPlanner:

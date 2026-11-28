@@ -98,6 +98,25 @@ def get_preset(
             planner=PlannerConfig(**planner_overrides),
             use_manifold=True,
         )
+    elif name == "simulator_oracle":
+        preset = ExperimentPreset(
+            name=name,
+            model=ModelConfig(**model_overrides),
+            planner=PlannerConfig(
+                **{
+                    "coarse_schedule": (8,),
+                    "fine_schedule": (8,),
+                    "execute_steps": 2,
+                    "stop_threshold": float("inf"),
+                    "uncertainty_penalty": 0.0,
+                    "min_trusted_steps": 0,
+                    **planner_overrides,
+                }
+            ),
+            use_manifold=False,
+            requires_separate_checkpoint=False,
+            uses_stop_threshold=False,
+        )
     elif name in {
         "adaptive_no_uncertainty",
         "adaptive_no_manifold",
@@ -188,4 +207,5 @@ def list_presets() -> tuple[str, ...]:
         "fixed_jump_16",
         "one_step_mpc_5",
         "one_step_mpc_30",
+        "simulator_oracle",
     )

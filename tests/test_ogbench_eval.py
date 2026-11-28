@@ -4,8 +4,10 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
+import numpy as np
 import torch
 from torch import nn
 
@@ -30,6 +32,12 @@ class TinyOGBenchEnvironment:
     def __init__(self) -> None:
         self.closed = False
         self.task_ids = []
+        self.action_space = SimpleNamespace(
+            shape=(2,),
+            low=np.array([-1.0, -1.0], dtype=np.float32),
+            high=np.array([1.0, 1.0], dtype=np.float32),
+        )
+        self.data = SimpleNamespace(qpos=np.zeros(2, dtype=np.float32))
 
     def reset(self, *, seed: int, options: dict) -> tuple[torch.Tensor, dict]:
         self.task_ids.append(options["task_id"])
@@ -37,6 +45,7 @@ class TinyOGBenchEnvironment:
         return observation, {"goal": observation.clone()}
 
     def step(self, action) -> tuple[torch.Tensor, float, bool, bool, dict]:
+        self.data.qpos = self.data.qpos + np.asarray(action, dtype=np.float32)
         observation = torch.zeros(8, 8, 3, dtype=torch.uint8)
         return observation, 1.0, False, False, {"success": True}
 
@@ -108,6 +117,45 @@ class OGBenchEvaluationTests(unittest.TestCase):
         self.assertTrue(report["stop_threshold_is_infinite"])
         self.assertFalse(report["uses_stop_threshold"])
         self.assertFalse(report["stop_threshold_applied"])
+
+    def test_simulator_oracle_reports_exact_rollout_compute(self) -> None:
+        config = ModelConfig(
+            latent_tokens=2,
+            latent_dim=4,
+            action_dim=2,
+            max_horizon=2,
+            model_dim=8,
+            action_heads=2,
+            action_layers=1,
+            predictor_layers=1,
+        )
+        environment = TinyOGBenchEnvironment()
+        report = evaluate_ogbench(
+            JumpPredictor(config),
+            TinyLatentEncoder(),
+            "visual-cube-single-play-v0",
+            preset_name="simulator_oracle",
+            planner_overrides={
+                "candidates": 2,
+                "iterations": 1,
+                "elites": 2,
+                "coarse_schedule": (3,),
+                "execute_steps": 1,
+            },
+            episodes=1,
+            max_steps=2,
+            env_factory=lambda name: environment,
+        )
+        self.assertEqual(report["planner_kind"], "exact_simulator_cem")
+        self.assertEqual(
+            report["oracle_state_restoration"],
+            "mujoco_data_python_wrappers_and_rng",
+        )
+        self.assertEqual(report["summary"]["success_rate"], 1.0)
+        self.assertEqual(report["summary"]["mean_simulator_steps"], 2.0)
+        self.assertEqual(report["results"][0]["simulator_steps"], 2)
+        self.assertEqual(report["results"][0]["simulator_steps_by_plan"], (2,))
+        self.assertEqual(report["results"][0]["predictor_flops"], 0)
 
     def test_manifold_preset_requires_reference_cache(self) -> None:
         config = ModelConfig(
@@ -365,6 +413,15 @@ class SweepCommandTests(unittest.TestCase):
             args = self.make_args(Path(directory), "ogbench")
             args.wall_budget_per_plan = 0.5
             with self.assertRaisesRegex(ValueError, "requires --paired"):
+                run_sweep(args)
+
+    def test_paired_sweep_rejects_simulator_oracle(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            args = self.make_args(Path(directory), "ogbench")
+            args.presets = ["adaptive_dual", "simulator_oracle"]
+            args.paired = True
+            args.flop_budget_per_plan = 1_000_000
+            with self.assertRaisesRegex(ValueError, "separate upper-bound sweep"):
                 run_sweep(args)
 
     def test_ogbench_five_seed_sweep_checkpoints_and_resumes(self) -> None:

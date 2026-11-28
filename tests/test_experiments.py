@@ -89,6 +89,22 @@ class ExperimentPresetTests(unittest.TestCase):
                 float("inf"),
             )
 
+    def test_simulator_oracle_preset_uses_true_environment_rollouts(self) -> None:
+        oracle = get_preset("simulator_oracle")
+        self.assertEqual(oracle.planner.coarse_schedule, (8,))
+        self.assertEqual(oracle.planner.fine_schedule, (8,))
+        self.assertEqual(oracle.planner.execute_steps, 2)
+        self.assertEqual(oracle.planner.stop_threshold, float("inf"))
+        self.assertEqual(oracle.planner.uncertainty_penalty, 0.0)
+        self.assertEqual(oracle.planner.min_trusted_steps, 0)
+        self.assertFalse(oracle.use_manifold)
+        self.assertFalse(oracle.requires_separate_checkpoint)
+        self.assertFalse(oracle.uses_stop_threshold)
+        self.assertEqual(
+            apply_stop_threshold(oracle, 0.25).stop_threshold,
+            float("inf"),
+        )
+
     def test_overrides_and_preset_listing(self) -> None:
         preset = get_preset(
             "one_step_mpc_30",
@@ -117,6 +133,7 @@ class ExperimentPresetTests(unittest.TestCase):
             "fixed_jump_16",
             "one_step_mpc_5",
             "one_step_mpc_30",
+            "simulator_oracle",
         })
 
 

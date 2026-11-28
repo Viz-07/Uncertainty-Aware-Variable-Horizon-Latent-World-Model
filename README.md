@@ -133,10 +133,17 @@ Evaluation reports include percentile bootstrap confidence intervals over task c
 
 For compute-matched comparisons, add `--paired --flop-budget-per-plan N --flop-tolerance 0.1`. This calibrates each checkpoint's predictor FLOPs, allocates CEM candidates and iterations under the worst-case coarse-plus-fine schedule, fingerprints paired initial/goal latents, and fails if achieved per-plan predictor FLOPs exceed the budget or differ beyond the tolerance. Add `--wall-budget-per-plan S --wall-tolerance 0.1` to apply the same soft deadline to each planning call and audit paired per-plan latencies; the coarse and fine schedules share one deadline, at least one CEM iteration always runs, and refinement is skipped when the coarse pass exhausts it. Because deadlines are checked between iterations, an indivisible iteration or the first mandatory iteration may exceed the requested budget and is rejected when it exceeds the tolerance. Standalone `eval-ogbench`, `eval-ogbench-curve`, and `eval-metaworld` also accept `--wall-budget-per-plan`. Reports retain per-plan FLOP and latency traces plus deadline-limited counts; without a wall budget, wall-clock matching remains explicitly unclaimed.
 
+### Exact simulator upper bound
+
+Select `--preset simulator_oracle` in standalone OGBench or Meta-World evaluation to run CEM against the true environment reward. Each candidate is rolled out with the actual MuJoCo simulator after restoring a checkpoint containing the full `MjData`, wrapper Python state, and RNG state; the same checkpoint is restored after the candidate and after planning finishes. Candidate scoring does not use the learned predictor or encoder. The default privileged horizon is 8 with 2 executed actions, and `--candidates`, `--iterations`, `--elites`, `--execute-steps`, and `--wall-budget-per-plan` remain configurable.
+
+Oracle reports identify `planner_kind = exact_simulator_cem` and include candidate counts, per-plan simulator-step traces, deadline-limited counts, and the same task-cluster intervals as learned CEM. Simulator steps are reported separately from predictor FLOPs: the oracle is an upper-bound baseline, not a predictor-FLOP-matched ablation, so it should not be included in a `--paired` FLOP audit. Real upper-bound benchmark results remain pending.
+
 ## Repository layout
 
 - `src/worldmodels/model.py`: variable-step predictor and losses.
 - `src/worldmodels/planner.py`: adaptive coarse-to-fine CEM.
+- `src/worldmodels/oracle.py`: exact simulator-state CEM upper bound.
 - `src/worldmodels/vjepa.py`: frozen V-JEPA 2.1 encoder integration.
 - `src/worldmodels/benchmarks/`: OGBench and Meta-World adapters.
 - `src/worldmodels/diagnostics.py`: direct/iterated and uncertainty-regime evaluation.

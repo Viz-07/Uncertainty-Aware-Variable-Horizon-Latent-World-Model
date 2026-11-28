@@ -23,6 +23,7 @@ from ..evaluation import (
 )
 from ..experiments import apply_stop_threshold, get_preset
 from ..model import JumpPredictor
+from ..oracle import ExactSimulatorCEMPlanner
 from ..planner import AdaptiveCEMPlanner
 from ..uncertainty import fit_manifold_index_from_cache
 from .common import (
@@ -461,15 +462,24 @@ def evaluate_ogbench(
         if preset.use_manifold
         else None
     )
-    planner = AdaptiveCEMPlanner(
-        model,
-        action_dim=model.config.action_dim,
-        max_horizon=model.config.max_horizon,
-        config=planner_config,
-        manifold_index=manifold_index,
-        measure_flops=measure_flops,
-    )
     env = (env_factory or make_ogbench_env)(env_name)
+    planner = (
+        ExactSimulatorCEMPlanner(
+            env,
+            action_dim=int(env.action_space.shape[0]),
+            config=planner_config,
+            seed=seed + 1000,
+        )
+        if preset.name == "simulator_oracle"
+        else AdaptiveCEMPlanner(
+            model,
+            action_dim=model.config.action_dim,
+            max_horizon=model.config.max_horizon,
+            config=planner_config,
+            manifold_index=manifold_index,
+            measure_flops=measure_flops,
+        )
+    )
     latent_environment = OGBenchLatentEnvironment(env, encoder)
     generator = torch.Generator(device=device).manual_seed(seed + 1000)
     results = []
@@ -512,6 +522,14 @@ def evaluate_ogbench(
     return {
         "env_name": env_name,
         "preset": preset_name,
+        "planner_kind": (
+            "exact_simulator_cem" if preset.name == "simulator_oracle" else "learned_cem"
+        ),
+        "oracle_state_restoration": (
+            "mujoco_data_python_wrappers_and_rng"
+            if preset.name == "simulator_oracle"
+            else None
+        ),
         "use_manifold": preset.use_manifold,
         "uses_stop_threshold": preset.uses_stop_threshold,
         "stop_threshold_applied": preset.uses_stop_threshold

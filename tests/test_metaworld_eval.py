@@ -3,8 +3,10 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
+import numpy as np
 import torch
 from torch import nn
 
@@ -29,12 +31,19 @@ class TinyMetaWorldEnvironment:
     def __init__(self) -> None:
         self.closed = False
         self.seeds = []
+        self.action_space = SimpleNamespace(
+            shape=(2,),
+            low=np.array([-1.0, -1.0], dtype=np.float32),
+            high=np.array([1.0, 1.0], dtype=np.float32),
+        )
+        self.data = SimpleNamespace(qpos=np.zeros(2, dtype=np.float32))
 
     def reset(self, *, seed: int) -> tuple[torch.Tensor, dict]:
         self.seeds.append(seed)
         return torch.zeros(5), {}
 
     def step(self, action) -> tuple[torch.Tensor, float, bool, bool, dict]:
+        self.data.qpos = self.data.qpos + np.asarray(action, dtype=np.float32)
         return torch.ones(5), 1.0, False, False, {"success": True}
 
     def close(self) -> None:
@@ -109,6 +118,38 @@ class MetaWorldEvaluationTests(unittest.TestCase):
         self.assertEqual(report["planner_config"]["time_budget_seconds"], 0.1)
         self.assertEqual(report["wall_budget_per_plan"], 0.1)
         self.assertIsNone(report["planner_config"]["stop_threshold"])
+
+    def test_simulator_oracle_uses_each_task_environment(self) -> None:
+        environments = {
+            "reach-v3": TinyMetaWorldEnvironment(),
+            "push-v3": TinyMetaWorldEnvironment(),
+        }
+        report = evaluate_metaworld(
+            JumpPredictor(tiny_config()),
+            TinyLatentEncoder(),
+            tuple(environments),
+            {task: torch.zeros(2, 4) for task in environments},
+            preset_name="simulator_oracle",
+            planner_overrides={
+                "candidates": 2,
+                "iterations": 1,
+                "elites": 2,
+                "coarse_schedule": (3,),
+                "execute_steps": 1,
+            },
+            episodes=2,
+            max_steps=2,
+            use_render=False,
+            env_factory=lambda task: environments[task],
+        )
+        self.assertEqual(report["planner_kind"], "exact_simulator_cem")
+        self.assertEqual(report["summary"]["success_rate"], 1.0)
+        self.assertEqual(report["summary"]["mean_simulator_steps"], 2.0)
+        self.assertTrue(all(environment.closed for environment in environments.values()))
+        self.assertEqual(
+            [result["simulator_steps_by_plan"] for result in report["results"]],
+            [(2,), (2,)],
+        )
 
     def test_stacked_goal_latents_select_one_goal_per_task_episode(self) -> None:
         model = JumpPredictor(tiny_config())

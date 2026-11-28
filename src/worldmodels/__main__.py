@@ -1665,6 +1665,11 @@ def run_sweep(args: argparse.Namespace) -> dict[str, object]:
     if paired:
         if len(presets) < 2:
             raise ValueError("paired sweeps require at least two presets")
+        if "simulator_oracle" in presets:
+            raise ValueError(
+                "simulator_oracle uses simulator steps rather than predictor FLOPs; "
+                "run it as a separate upper-bound sweep"
+            )
         if flop_budget is None or flop_budget < 1:
             raise ValueError("paired sweeps require a positive flop-budget-per-plan")
         if flop_tolerance < 0:

@@ -36,6 +36,8 @@ class EpisodeResult:
     predictor_flops_by_plan: tuple[int, ...] = ()
     planning_seconds_by_plan: tuple[float, ...] = ()
     deadline_limited_plans: int = 0
+    simulator_steps: int = 0
+    simulator_steps_by_plan: tuple[int, ...] = ()
 
 
 StepFunction = Callable[[Tensor], StepResult]
@@ -63,6 +65,8 @@ def evaluate_episode(
     predictor_flops_by_plan: list[int] = []
     planning_seconds_by_plan: list[float] = []
     deadline_limited_plans = 0
+    simulator_steps = 0
+    simulator_steps_by_plan: list[int] = []
     trusted_steps: list[int] = []
     success = False
     finished = False
@@ -80,6 +84,8 @@ def evaluate_episode(
         candidate_evaluations += plan.candidate_evaluations
         predictor_flops += plan.predictor_flops
         predictor_flops_by_plan.append(plan.predictor_flops)
+        simulator_steps += plan.simulator_steps
+        simulator_steps_by_plan.append(plan.simulator_steps)
         trusted_steps.append(plan.trusted_steps)
 
         for action in plan.actions:
@@ -108,6 +114,8 @@ def evaluate_episode(
         predictor_flops_by_plan=tuple(predictor_flops_by_plan),
         planning_seconds_by_plan=tuple(planning_seconds_by_plan),
         deadline_limited_plans=deadline_limited_plans,
+        simulator_steps=simulator_steps,
+        simulator_steps_by_plan=tuple(simulator_steps_by_plan),
     )
 
 
@@ -122,6 +130,7 @@ _EPISODE_METRIC_NAMES = (
     "forward_passes",
     "candidate_evaluations",
     "predictor_flops",
+    "simulator_steps",
 )
 _EPISODE_METRIC_INDEX = {
     name: index for index, name in enumerate(_EPISODE_METRIC_NAMES)
@@ -145,6 +154,7 @@ def _episode_metric_rows(episodes: Iterable[EpisodeResult]) -> Tensor:
                 float(result.forward_passes),
                 float(result.candidate_evaluations),
                 float(result.predictor_flops),
+                float(result.simulator_steps),
             ]
             for result in results
         ],
@@ -161,6 +171,7 @@ def _summarize_episode_rows(rows: Tensor) -> dict[str, float]:
     planning_calls = _episode_column(rows, "planning_calls").sum()
     steps = _episode_column(rows, "steps").sum()
     predictor_flops = _episode_column(rows, "predictor_flops").sum()
+    simulator_steps = _episode_column(rows, "simulator_steps").sum()
     return {
         "success_rate": float(_episode_column(rows, "success").mean()),
         "mean_steps": float(_episode_column(rows, "steps").mean()),
@@ -179,6 +190,8 @@ def _summarize_episode_rows(rows: Tensor) -> dict[str, float]:
         ),
         "mean_predictor_flops": float(predictor_flops / count),
         "predictor_flops_per_step": float(predictor_flops / steps),
+        "mean_simulator_steps": float(simulator_steps / count),
+        "simulator_steps_per_step": float(simulator_steps / steps),
     }
 
 
