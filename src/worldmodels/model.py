@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import torch
 from torch import Tensor, nn
@@ -16,6 +16,7 @@ class Prediction:
     mu: Tensor
     log_var: Tensor
     inverse_actions: Tensor
+    members: tuple[Prediction, ...] = ()
 
 
 class JumpPredictor(nn.Module):
@@ -24,6 +25,10 @@ class JumpPredictor(nn.Module):
         self.config = config
         if config.max_horizon < 1:
             raise ValueError("max_horizon must be positive")
+        if config.ensemble_size < 1:
+            raise ValueError("ensemble_size must be positive")
+        if config.deterministic and config.ensemble_size > 1:
+            raise ValueError("deterministic and ensemble predictors are mutually exclusive")
 
         self.state_projection = nn.Linear(config.latent_dim, config.model_dim)
         self.state_position = nn.Parameter(
@@ -77,8 +82,18 @@ class JumpPredictor(nn.Module):
             num_layers=config.predictor_layers,
             enable_nested_tensor=False,
         )
-        self.mu_head = nn.Linear(config.model_dim, config.latent_dim)
-        self.log_var_head = nn.Linear(config.model_dim, config.latent_dim)
+        if config.ensemble_size == 1:
+            self.mu_head = nn.Linear(config.model_dim, config.latent_dim)
+            self.log_var_head = nn.Linear(config.model_dim, config.latent_dim)
+        else:
+            self.mu_heads = nn.ModuleList(
+                nn.Linear(config.model_dim, config.latent_dim)
+                for _ in range(config.ensemble_size)
+            )
+            self.log_var_heads = nn.ModuleList(
+                nn.Linear(config.model_dim, config.latent_dim)
+                for _ in range(config.ensemble_size)
+            )
         self.inverse_dynamics = nn.Sequential(
             nn.Linear(2 * config.latent_tokens * config.latent_dim, config.model_dim),
             nn.GELU(),
@@ -120,24 +135,68 @@ class JumpPredictor(nn.Module):
         predictor_input = torch.cat((state_tokens, action_token), dim=1)
         predictor_output = self.predictor(predictor_input)
         state_output = predictor_output[:, : self.config.latent_tokens]
-        mu = self.mu_head(state_output)
-        log_var = self.log_var_head(state_output).clamp(
-            self.config.min_log_var,
-            self.config.max_log_var,
-        )
+        member_outputs: list[tuple[Tensor, Tensor]] = []
+        if self.config.ensemble_size == 1:
+            mu = self.mu_head(state_output)
+            log_var = self.log_var_head(state_output)
+            if self.config.deterministic:
+                log_var = torch.zeros_like(log_var)
+            else:
+                log_var = log_var.clamp(
+                    self.config.min_log_var,
+                    self.config.max_log_var,
+                )
+        else:
+            for mu_head, log_var_head in zip(self.mu_heads, self.log_var_heads):
+                member_outputs.append(
+                    (
+                        mu_head(state_output),
+                        log_var_head(state_output).clamp(
+                            self.config.min_log_var,
+                            self.config.max_log_var,
+                        ),
+                    )
+                )
+            member_mus = torch.stack([item[0] for item in member_outputs])
+            member_variances = torch.stack([item[1].exp() for item in member_outputs])
+            mu = member_mus.mean(dim=0)
+            total_variance = member_variances.mean(dim=0) + member_mus.var(
+                dim=0,
+                unbiased=False,
+            )
+            log_var = total_variance.clamp_min(torch.finfo(total_variance.dtype).eps).log()
+            log_var = log_var.clamp(
+                self.config.min_log_var,
+                self.config.max_log_var,
+            )
         inverse_input = torch.cat((z_t.flatten(1), mu.flatten(1)), dim=-1)
         inverse_actions = self.inverse_dynamics(inverse_input).view(
             -1,
             self.config.max_horizon,
             self.config.action_dim,
         )
-        return Prediction(mu=mu, log_var=log_var, inverse_actions=inverse_actions)
+        members = tuple(
+            Prediction(mu=member_mu, log_var=member_log_var, inverse_actions=inverse_actions)
+            for member_mu, member_log_var in member_outputs
+        )
+        return Prediction(
+            mu=mu,
+            log_var=log_var,
+            inverse_actions=inverse_actions,
+            members=members,
+        )
 
     def uncertainty(
         self,
         prediction: Prediction,
         manifold_index: ManifoldIndex | None = None,
     ) -> Tensor:
+        if self.config.deterministic:
+            return torch.zeros(
+                prediction.mu.shape[0],
+                device=prediction.mu.device,
+                dtype=prediction.mu.dtype,
+            )
         aleatoric = prediction.log_var.exp().mean(dim=(1, 2))
         if manifold_index is None:
             return aleatoric
@@ -167,11 +226,28 @@ def jump_loss(
     target = batch["z_target"]
     variance = prediction.log_var.exp()
     squared_error = (prediction.mu - target).square()
-    if train_variance:
+    if config.deterministic:
+        regression_loss = 0.5 * squared_error.mean()
+    elif train_variance:
         nll = 0.5 * (squared_error / variance + prediction.log_var)
         regression_loss = config.beta_nll * nll.mean()
     else:
         regression_loss = 0.5 * squared_error.mean()
+
+    if prediction.members:
+        member_config = replace(config, ensemble_size=1)
+        member_losses = torch.stack(
+            [
+                jump_loss(
+                    member,
+                    batch,
+                    member_config,
+                    train_variance=train_variance,
+                )["regression"]
+                for member in prediction.members
+            ]
+        )
+        regression_loss = regression_loss + member_losses.mean()
 
     cosine_loss = 1.0 - F.cosine_similarity(prediction.mu, target, dim=-1).mean()
     inverse_loss = masked_mse(

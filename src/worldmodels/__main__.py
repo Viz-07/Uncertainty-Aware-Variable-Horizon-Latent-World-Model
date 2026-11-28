@@ -1280,6 +1280,8 @@ def _validate_sweep_checkpoint(
         "cosine_weight",
         "inverse_dynamics_weight",
         "manifold_weight",
+        "deterministic",
+        "ensemble_size",
     ):
         if actual.get(field) != getattr(preset.model, field):
             raise ValueError(
@@ -1301,6 +1303,8 @@ def _validate_sweep_checkpoint(
                 "cosine_weight",
                 "inverse_dynamics_weight",
                 "manifold_weight",
+                "deterministic",
+                "ensemble_size",
             )
         },
     }

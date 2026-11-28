@@ -44,7 +44,12 @@ class AdaptiveCEMPlannerTests(unittest.TestCase):
         self.z_t = torch.zeros(2, 4)
         self.goal = torch.ones(2, 4)
 
-    def make_planner(self, model: ScriptedPredictor, threshold: float) -> AdaptiveCEMPlanner:
+    def make_planner(
+        self,
+        model: ScriptedPredictor,
+        threshold: float,
+        allow_downshift: bool = True,
+    ) -> AdaptiveCEMPlanner:
         config = PlannerConfig(
             candidates=16,
             iterations=2,
@@ -53,6 +58,7 @@ class AdaptiveCEMPlannerTests(unittest.TestCase):
             min_trusted_steps=2,
             execute_steps=2,
             initial_std=0.2,
+            allow_downshift=allow_downshift,
         )
         return AdaptiveCEMPlanner(model, action_dim=2, max_horizon=8, config=config)
 
@@ -77,6 +83,17 @@ class AdaptiveCEMPlannerTests(unittest.TestCase):
         self.assertEqual(result.actions.shape, (2, 2))
         self.assertEqual(result.forward_passes, 12)
         self.assertEqual(result.candidate_evaluations, 192)
+    def test_planner_can_disable_the_second_planning_pass(self) -> None:
+        model = ScriptedPredictor(high_horizon=8, base_uncertainty=0.2)
+        result = self.make_planner(
+            model,
+            threshold=0.5,
+            allow_downshift=False,
+        ).plan(self.z_t, self.goal)
+        self.assertFalse(result.downshifted)
+        self.assertEqual(result.schedule, (8, 4, 2))
+        self.assertEqual(result.forward_passes, 6)
+        self.assertEqual(result.candidate_evaluations, 96)
 
 
 if __name__ == "__main__":

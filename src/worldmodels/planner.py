@@ -205,7 +205,7 @@ class AdaptiveCEMPlanner:
                 self.config.coarse_schedule,
                 generator,
             )
-            if not should_downshift:
+            if not should_downshift or not self.config.allow_downshift:
                 return coarse_result
 
             fine_result, _ = self._run_schedule(

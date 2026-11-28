@@ -23,6 +23,8 @@ class ModelConfig:
     cosine_weight: float = 0.1
     inverse_dynamics_weight: float = 0.1
     manifold_weight: float = 1.0
+    deterministic: bool = False
+    ensemble_size: int = 1
 
 
 @dataclass(frozen=True)
@@ -45,6 +47,7 @@ class PlannerConfig:
     execute_steps: int = 2
     initial_std: float = 0.5
     min_std: float = 0.02
+    allow_downshift: bool = True
 
 
 @dataclass(frozen=True)

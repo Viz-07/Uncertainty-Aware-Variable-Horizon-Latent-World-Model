@@ -54,6 +54,25 @@ def get_preset(
             planner=PlannerConfig(**planner_overrides),
             use_manifold=False,
         )
+    elif name == "adaptive_ensemble":
+        preset = ExperimentPreset(
+            name=name,
+            model=replace(ModelConfig(**model_overrides), ensemble_size=3),
+            planner=PlannerConfig(**planner_overrides),
+            use_manifold=True,
+        )
+    elif name == "adaptive_deterministic":
+        preset = ExperimentPreset(
+            name=name,
+            model=replace(ModelConfig(**model_overrides), deterministic=True),
+            planner=replace(
+                PlannerConfig(**planner_overrides),
+                stop_threshold=float("inf"),
+                uncertainty_penalty=0.0,
+                min_trusted_steps=0,
+            ),
+            use_manifold=False,
+        )
     elif name == "adaptive_no_inverse":
         preset = ExperimentPreset(
             name=name,
@@ -83,7 +102,7 @@ def get_preset(
                 min_trusted_steps=0,
             )
         elif name == "adaptive_no_downshift":
-            planner = replace(planner, fine_schedule=planner.coarse_schedule)
+            planner = replace(planner, allow_downshift=False)
         elif name == "adaptive_no_refinement":
             planner = replace(planner, min_trusted_steps=0)
         preset = ExperimentPreset(
@@ -93,19 +112,18 @@ def get_preset(
             use_manifold=name != "adaptive_no_manifold",
             requires_separate_checkpoint=False,
         )
-    elif name == "fixed_jump_8":
+    elif name in {
+        "fixed_jump_1",
+        "fixed_jump_2",
+        "fixed_jump_4",
+        "fixed_jump_8",
+        "fixed_jump_16",
+    }:
+        horizon = int(name.removeprefix("fixed_jump_"))
         preset = ExperimentPreset(
             name=name,
             model=ModelConfig(**model_overrides),
-            planner=_fixed_schedule((8,), **planner_overrides),
-            use_manifold=False,
-            requires_separate_checkpoint=False,
-        )
-    elif name == "fixed_jump_16":
-        preset = ExperimentPreset(
-            name=name,
-            model=ModelConfig(**model_overrides),
-            planner=_fixed_schedule((16,), **planner_overrides),
+            planner=_fixed_schedule((horizon,), **planner_overrides),
             use_manifold=False,
             requires_separate_checkpoint=False,
         )
@@ -134,6 +152,8 @@ def get_preset(
 def list_presets() -> tuple[str, ...]:
     return (
         "adaptive_dual",
+        "adaptive_deterministic",
+        "adaptive_ensemble",
         "adaptive_aleatoric",
         "adaptive_no_inverse",
         "adaptive_no_cosine",
@@ -141,6 +161,9 @@ def list_presets() -> tuple[str, ...]:
         "adaptive_no_manifold",
         "adaptive_no_downshift",
         "adaptive_no_refinement",
+        "fixed_jump_1",
+        "fixed_jump_2",
+        "fixed_jump_4",
         "fixed_jump_8",
         "fixed_jump_16",
         "one_step_mpc_5",

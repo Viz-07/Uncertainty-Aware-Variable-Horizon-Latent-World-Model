@@ -6,10 +6,19 @@ from worldmodels.experiments import get_preset, list_presets
 class ExperimentPresetTests(unittest.TestCase):
     def test_adaptive_presets_isolate_uncertainty_components(self) -> None:
         dual = get_preset("adaptive_dual")
+        deterministic = get_preset("adaptive_deterministic")
+        ensemble = get_preset("adaptive_ensemble")
         aleatoric = get_preset("adaptive_aleatoric")
         no_inverse = get_preset("adaptive_no_inverse")
         no_cosine = get_preset("adaptive_no_cosine")
         self.assertTrue(dual.use_manifold)
+        self.assertTrue(deterministic.model.deterministic)
+        self.assertFalse(deterministic.use_manifold)
+        self.assertEqual(deterministic.planner.stop_threshold, float("inf"))
+        self.assertTrue(deterministic.requires_separate_checkpoint)
+        self.assertEqual(ensemble.model.ensemble_size, 3)
+        self.assertTrue(ensemble.use_manifold)
+        self.assertTrue(ensemble.requires_separate_checkpoint)
         self.assertFalse(aleatoric.use_manifold)
         self.assertEqual(aleatoric.model.manifold_weight, 0.0)
         self.assertEqual(no_inverse.model.inverse_dynamics_weight, 0.0)
@@ -25,10 +34,8 @@ class ExperimentPresetTests(unittest.TestCase):
         self.assertEqual(no_uncertainty.planner.stop_threshold, float("inf"))
         self.assertEqual(no_uncertainty.planner.uncertainty_penalty, 0.0)
         self.assertFalse(no_manifold.use_manifold)
-        self.assertEqual(
-            no_downshift.planner.fine_schedule,
-            no_downshift.planner.coarse_schedule,
-        )
+        self.assertFalse(no_downshift.planner.allow_downshift)
+        self.assertEqual(no_downshift.planner.fine_schedule, (4, 2, 1))
         self.assertEqual(no_refinement.planner.min_trusted_steps, 0)
         for preset in (
             no_uncertainty,
@@ -40,11 +47,13 @@ class ExperimentPresetTests(unittest.TestCase):
             self.assertFalse(preset.requires_separate_checkpoint)
 
     def test_fixed_presets_disable_truncation(self) -> None:
-        fixed = get_preset("fixed_jump_8")
-        self.assertEqual(fixed.planner.coarse_schedule, (8,))
-        self.assertEqual(fixed.planner.fine_schedule, (8,))
-        self.assertEqual(fixed.planner.stop_threshold, float("inf"))
-        self.assertEqual(fixed.planner.min_trusted_steps, 0)
+        for horizon in (1, 2, 4, 8, 16):
+            fixed = get_preset(f"fixed_jump_{horizon}")
+            self.assertEqual(fixed.planner.coarse_schedule, (horizon,))
+            self.assertEqual(fixed.planner.fine_schedule, (horizon,))
+            self.assertEqual(fixed.planner.stop_threshold, float("inf"))
+            self.assertEqual(fixed.planner.min_trusted_steps, 0)
+            self.assertFalse(fixed.requires_separate_checkpoint)
 
     def test_overrides_and_preset_listing(self) -> None:
         preset = get_preset(
@@ -58,6 +67,8 @@ class ExperimentPresetTests(unittest.TestCase):
         self.assertEqual(len(preset.planner.coarse_schedule), 30)
         self.assertEqual(set(list_presets()), {
             "adaptive_dual",
+            "adaptive_deterministic",
+            "adaptive_ensemble",
             "adaptive_aleatoric",
             "adaptive_no_inverse",
             "adaptive_no_cosine",
@@ -65,6 +76,9 @@ class ExperimentPresetTests(unittest.TestCase):
             "adaptive_no_manifold",
             "adaptive_no_downshift",
             "adaptive_no_refinement",
+            "fixed_jump_1",
+            "fixed_jump_2",
+            "fixed_jump_4",
             "fixed_jump_8",
             "fixed_jump_16",
             "one_step_mpc_5",

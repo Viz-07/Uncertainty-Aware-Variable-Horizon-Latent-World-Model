@@ -1,6 +1,8 @@
 import unittest
+from dataclasses import replace
 
 import torch
+from torch import Tensor
 
 from worldmodels.config import ModelConfig
 from worldmodels.model import JumpPredictor, Prediction, jump_loss
@@ -90,6 +92,109 @@ class JumpPredictorTests(unittest.TestCase):
         losses["loss"].backward()
         self.assertIsNone(self.model.log_var_head.weight.grad)
         self.assertIsNone(self.model.log_var_head.bias.grad)
+
+    def test_deterministic_variant_uses_mse_and_zero_uncertainty(self) -> None:
+        config = replace(
+            self.config,
+            deterministic=True,
+            cosine_weight=0.0,
+            inverse_dynamics_weight=0.0,
+        )
+        model = JumpPredictor(config)
+        prediction = model(
+            self.batch["z_t"],
+            self.batch["actions"],
+            self.batch["action_mask"],
+            self.batch["horizon"],
+        )
+        losses = jump_loss(prediction, self.batch, config)
+        expected = 0.5 * (prediction.mu - self.batch["z_target"]).square().mean()
+        self.assertTrue(torch.allclose(losses["regression"], expected))
+        self.assertTrue(torch.equal(prediction.log_var, torch.zeros_like(prediction.log_var)))
+        uncertainty = model.uncertainty(prediction, ManifoldIndex().fit(torch.randn(8, 4, 8)))
+        self.assertTrue(torch.equal(uncertainty, torch.zeros_like(uncertainty)))
+        losses["loss"].backward()
+        self.assertIsNone(model.log_var_head.weight.grad)
+        self.assertIsNone(model.log_var_head.bias.grad)
+
+    def test_ensemble_combines_member_means_and_variances(self) -> None:
+        config = replace(
+            self.config,
+            ensemble_size=3,
+            min_log_var=-20.0,
+            max_log_var=20.0,
+        )
+        model = JumpPredictor(config).eval()
+        prediction = model(
+            self.batch["z_t"],
+            self.batch["actions"],
+            self.batch["action_mask"],
+            self.batch["horizon"],
+        )
+        self.assertEqual(len(prediction.members), 3)
+        self.assertEqual(prediction.mu.shape, (3, 4, 8))
+        self.assertEqual(prediction.log_var.shape, (3, 4, 8))
+        self.assertEqual(prediction.inverse_actions.shape, (3, 8, 3))
+        member_mus = torch.stack([member.mu for member in prediction.members])
+        member_variances = torch.stack(
+            [member.log_var.exp() for member in prediction.members]
+        )
+        expected_mean = member_mus.mean(dim=0)
+        expected_variance = member_variances.mean(dim=0) + member_mus.var(
+            dim=0,
+            unbiased=False,
+        )
+        self.assertTrue(torch.allclose(prediction.mu, expected_mean))
+        self.assertTrue(torch.allclose(prediction.log_var.exp(), expected_variance))
+        self.assertTrue(
+            torch.allclose(
+                model.uncertainty(prediction),
+                expected_variance.mean(dim=(1, 2)),
+            )
+        )
+
+    def test_ensemble_loss_trains_every_member(self) -> None:
+        config = replace(
+            self.config,
+            ensemble_size=3,
+            min_log_var=-20.0,
+            max_log_var=20.0,
+            cosine_weight=0.0,
+            inverse_dynamics_weight=0.0,
+        )
+        model = JumpPredictor(config)
+        prediction = model(
+            self.batch["z_t"],
+            self.batch["actions"],
+            self.batch["action_mask"],
+            self.batch["horizon"],
+        )
+        losses = jump_loss(prediction, self.batch, config)
+        target = self.batch["z_target"]
+
+        def nll(mu: Tensor, log_var: Tensor) -> Tensor:
+            return 0.5 * ((mu - target).square() / log_var.exp() + log_var).mean()
+
+        expected_regression = config.beta_nll * (
+            nll(prediction.mu, prediction.log_var)
+            + torch.stack(
+                [nll(member.mu, member.log_var) for member in prediction.members]
+            ).mean()
+        )
+        self.assertTrue(
+            torch.allclose(losses["regression"], expected_regression)
+        )
+        losses["loss"].backward()
+        for mu_head, log_var_head in zip(model.mu_heads, model.log_var_heads):
+            self.assertIsNotNone(mu_head.weight.grad)
+            self.assertIsNotNone(log_var_head.weight.grad)
+            self.assertTrue(torch.isfinite(mu_head.weight.grad).all())
+            self.assertTrue(torch.isfinite(log_var_head.weight.grad).all())
+
+    def test_ensemble_rejects_deterministic_configuration(self) -> None:
+        config = replace(self.config, deterministic=True, ensemble_size=3)
+        with self.assertRaisesRegex(ValueError, "mutually exclusive"):
+            JumpPredictor(config)
 
     def test_beta_nll_matches_hand_computed_value_and_gradient(self) -> None:
         config = ModelConfig(
