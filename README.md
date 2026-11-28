@@ -57,6 +57,8 @@ Use the `ogbench`, `metaworld`, or `benchmarks` optional dependency group for th
 
 OGBench training trajectories are assigned deterministically to train/calibration splits; official validation trajectories remain test-only. Meta-World fitting is restricted to the 13 training tasks. Production caches should use shard size 64.
 
+Each OGBench trajectory is its own cluster (`cluster_id == trajectory_id`) so bootstrap intervals preserve within-trajectory dependence. Resuming a cache rejects environment-wide cluster IDs and extraction metadata that conflicts with this policy.
+
 ```bash
 python -m worldmodels train --cache outputs/cache --split train \
   --horizons 1 2 4 8 16 --seed 0 --output checkpoints/dual-0.pt
@@ -124,6 +126,8 @@ python -m worldmodels sweep --benchmark ogbench \
 ```
 
 The optional validation-report map uses the same `preset:seed` keys. Attached reports must match the checkpoint SHA-256 and preserve calibration, direct-versus-iterated, and clustered confidence-interval evidence inside the sweep JSON. `adaptive_no_downshift` keeps trusted-prefix truncation and uncertainty scoring but disables the second schedule; `adaptive_no_refinement` scores the full coarse rollout with the uncertainty penalty and no trusted-prefix truncation or second schedule.
+
+Evaluation reports include percentile bootstrap confidence intervals over task clusters (`task-{task_id}` for OGBench and task names for Meta-World). Sweeps additionally report seed-cluster intervals for each aggregate metric and task-cluster intervals computed from episodes pooled across seeds. Ratio metrics such as FLOPs per step are recomputed from resampled episode rows rather than averaging per-episode ratios. Fewer than two clusters is reported as unavailable rather than fabricating an interval; `--bootstrap-resamples` and `--bootstrap-confidence` control the resampling.
 
 For compute-matched comparisons, add `--paired --flop-budget-per-plan N --flop-tolerance 0.1`. This calibrates each checkpoint's predictor FLOPs, allocates CEM candidates and iterations under the worst-case coarse-plus-fine schedule, fingerprints paired initial/goal latents, and fails if achieved per-plan predictor FLOPs exceed the budget or differ beyond the tolerance. Paired reports explicitly mark wall-clock matching as unavailable until deadline-based calibration is implemented.
 

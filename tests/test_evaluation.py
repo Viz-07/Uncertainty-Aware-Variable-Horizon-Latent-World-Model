@@ -2,7 +2,13 @@ import unittest
 
 import torch
 
-from worldmodels.evaluation import StepResult, evaluate_episode, summarize_episodes
+from worldmodels.evaluation import (
+    EpisodeResult,
+    StepResult,
+    clustered_episode_confidence_intervals,
+    evaluate_episode,
+    summarize_episodes,
+)
 from worldmodels.planner import PlanResult
 
 
@@ -71,6 +77,57 @@ class EvaluationTests(unittest.TestCase):
         self.assertEqual(summary["success_rate"], 1.0)
         self.assertEqual(summary["mean_steps"], 1.0)
         self.assertEqual(summary["mean_downshifts"], 1.0)
+    def test_clustered_confidence_intervals_are_reproducible(self) -> None:
+        episodes = [
+            EpisodeResult(
+                success=success,
+                steps=steps,
+                total_reward=float(steps),
+                planning_seconds=0.01 * steps,
+                planning_calls=steps,
+                downshifts=0,
+                mean_trusted_steps=1.0,
+                forward_passes=steps * 2,
+                candidate_evaluations=steps * 4,
+                predictor_flops=steps * 100,
+            )
+            for success, steps in ((True, 1), (True, 3), (False, 2), (False, 4))
+        ]
+        labels = ["task-a", "task-a", "task-b", "task-b"]
+        report = clustered_episode_confidence_intervals(
+            episodes, labels, n_resamples=64, confidence=0.8, seed=9
+        )
+        repeated = clustered_episode_confidence_intervals(
+            episodes, labels, n_resamples=64, confidence=0.8, seed=9
+        )
+        self.assertEqual(report, repeated)
+        self.assertTrue(report["available"])
+        self.assertEqual(report["cluster_count"], 2)
+        self.assertIn("success_rate", report["metrics"])
+        self.assertIn("mean_planning_ms", report["metrics"])
+        self.assertIn("predictor_flops_per_step", report["metrics"])
+        for interval in report["metrics"].values():
+            self.assertLessEqual(interval["lower"], interval["upper"])
+
+    def test_clustered_confidence_intervals_report_single_cluster_as_unavailable(self) -> None:
+        episode = EpisodeResult(
+            success=True,
+            steps=1,
+            total_reward=1.0,
+            planning_seconds=0.01,
+            planning_calls=1,
+            downshifts=0,
+            mean_trusted_steps=1.0,
+            forward_passes=2,
+            candidate_evaluations=4,
+            predictor_flops=100,
+        )
+        report = clustered_episode_confidence_intervals(
+            [episode, episode], ["only-task", "only-task"], n_resamples=8
+        )
+        self.assertFalse(report["available"])
+        self.assertEqual(report["cluster_count"], 1)
+        self.assertEqual(report["metrics"], {})
 
 
 if __name__ == "__main__":

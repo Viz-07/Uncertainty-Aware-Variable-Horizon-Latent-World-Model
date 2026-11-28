@@ -250,6 +250,30 @@ class BenchmarkDatasetTests(unittest.TestCase):
             restored = load_trajectory_cache(cache_dir)
             self.assertEqual(restored[0].latents.shape, (5, 2, 3))
 
+    def test_ogbench_cache_defaults_to_per_trajectory_clusters(self) -> None:
+        dataset = {
+            "observations": torch.zeros(4, 8, 8, 3, dtype=torch.uint8),
+            "next_observations": torch.zeros(4, 8, 8, 3, dtype=torch.uint8),
+            "actions": torch.zeros(4, 2),
+            "terminals": torch.tensor([False, True, False, True]),
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            manifest = build_ogbench_latent_cache(
+                dataset,
+                encode_images,
+                Path(directory) / "cache",
+                batch_size=2,
+                shard_size=1,
+            )
+            trajectories = load_trajectory_cache(Path(directory) / "cache")
+            self.assertEqual(manifest.num_trajectories, 2)
+            self.assertEqual(manifest.cluster_ids, manifest.trajectory_ids)
+            self.assertEqual(len(set(manifest.cluster_ids)), 2)
+            self.assertEqual(
+                [trajectory.cluster_id for trajectory in trajectories],
+                list(manifest.trajectory_ids),
+            )
+
     def test_npz_memmap_conversion_verifies_crc_and_resumes(self) -> None:
         observations = np.arange(240, dtype=np.uint8).reshape(5, 4, 4, 3)
         actions = np.arange(10, dtype=np.float32).reshape(5, 2)

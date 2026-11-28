@@ -14,7 +14,13 @@ from .data import (
 )
 from .diagnostics import compare_direct_and_iterated, evaluate_latent_batches
 from .encoder import CrossAttentionPooler, PatchLatentEncoder, encode_frames
-from .evaluation import EpisodeResult, StepResult, evaluate_episode, summarize_episodes
+from .evaluation import (
+    EpisodeResult,
+    StepResult,
+    clustered_episode_confidence_intervals,
+    evaluate_episode,
+    summarize_episodes,
+)
 from .experiments import ExperimentPreset, get_preset, list_presets
 from .model import JumpPredictor, Prediction
 from .planner import AdaptiveCEMPlanner, PlanResult
@@ -49,6 +55,7 @@ __all__ = [
     "TrainingConfig",
     "VJEPA2_1Backbone",
     "auroc",
+    "clustered_episode_confidence_intervals",
     "compare_direct_and_iterated",
     "encode_frames",
     "evaluate_episode",

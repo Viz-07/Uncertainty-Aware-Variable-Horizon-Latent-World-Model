@@ -1,13 +1,15 @@
 from __future__ import annotations
 
+import math
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from statistics import mean
 
 import torch
 from torch import Tensor
 
+from .calibration import cluster_bootstrap_ci
 from .planner import AdaptiveCEMPlanner
 
 
@@ -100,30 +102,137 @@ def evaluate_episode(
     )
 
 
-def summarize_episodes(episodes: Iterable[EpisodeResult]) -> dict[str, float]:
+_EPISODE_METRIC_NAMES = (
+    "success",
+    "steps",
+    "total_reward",
+    "planning_seconds",
+    "planning_calls",
+    "downshifts",
+    "mean_trusted_steps",
+    "forward_passes",
+    "candidate_evaluations",
+    "predictor_flops",
+)
+_EPISODE_METRIC_INDEX = {
+    name: index for index, name in enumerate(_EPISODE_METRIC_NAMES)
+}
+
+
+def _episode_metric_rows(episodes: Iterable[EpisodeResult]) -> Tensor:
     results = list(episodes)
     if not results:
         raise ValueError("at least one episode result is required")
-    count = len(results)
+    return torch.tensor(
+        [
+            [
+                float(result.success),
+                float(result.steps),
+                float(result.total_reward),
+                float(result.planning_seconds),
+                float(result.planning_calls),
+                float(result.downshifts),
+                float(result.mean_trusted_steps),
+                float(result.forward_passes),
+                float(result.candidate_evaluations),
+                float(result.predictor_flops),
+            ]
+            for result in results
+        ],
+        dtype=torch.float64,
+    )
+
+
+def _episode_column(rows: Tensor, name: str) -> Tensor:
+    return rows[:, _EPISODE_METRIC_INDEX[name]]
+
+
+def _summarize_episode_rows(rows: Tensor) -> dict[str, float]:
+    count = rows.shape[0]
+    planning_calls = _episode_column(rows, "planning_calls").sum()
+    steps = _episode_column(rows, "steps").sum()
+    predictor_flops = _episode_column(rows, "predictor_flops").sum()
     return {
-        "success_rate": sum(result.success for result in results) / count,
-        "mean_steps": mean(result.steps for result in results),
-        "mean_reward": mean(result.total_reward for result in results),
-        "mean_planning_ms": (
-            1000.0
-            * sum(result.planning_seconds for result in results)
-            / sum(result.planning_calls for result in results)
+        "success_rate": float(_episode_column(rows, "success").mean()),
+        "mean_steps": float(_episode_column(rows, "steps").mean()),
+        "mean_reward": float(_episode_column(rows, "total_reward").mean()),
+        "mean_planning_ms": float(
+            1000.0 * _episode_column(rows, "planning_seconds").sum() / planning_calls
         ),
-        "planning_calls": mean(result.planning_calls for result in results),
-        "mean_downshifts": mean(result.downshifts for result in results),
-        "mean_trusted_steps": mean(result.mean_trusted_steps for result in results),
-        "mean_forward_passes": mean(result.forward_passes for result in results),
-        "mean_candidate_evaluations": mean(
-            result.candidate_evaluations for result in results
+        "planning_calls": float(planning_calls / count),
+        "mean_downshifts": float(_episode_column(rows, "downshifts").mean()),
+        "mean_trusted_steps": float(
+            _episode_column(rows, "mean_trusted_steps").mean()
         ),
-        "mean_predictor_flops": mean(result.predictor_flops for result in results),
-        "predictor_flops_per_step": (
-            sum(result.predictor_flops for result in results)
-            / sum(result.steps for result in results)
+        "mean_forward_passes": float(_episode_column(rows, "forward_passes").mean()),
+        "mean_candidate_evaluations": float(
+            _episode_column(rows, "candidate_evaluations").mean()
         ),
+        "mean_predictor_flops": float(predictor_flops / count),
+        "predictor_flops_per_step": float(predictor_flops / steps),
     }
+
+
+def summarize_episodes(episodes: Iterable[EpisodeResult]) -> dict[str, float]:
+    return _summarize_episode_rows(_episode_metric_rows(episodes))
+
+
+def clustered_episode_confidence_intervals(
+    episodes: Iterable[EpisodeResult],
+    cluster_labels: Sequence[object] | Tensor,
+    *,
+    n_resamples: int = 1000,
+    confidence: float = 0.95,
+    seed: int = 0,
+) -> dict[str, object]:
+    results = list(episodes)
+    rows = _episode_metric_rows(results)
+    if isinstance(cluster_labels, Tensor):
+        labels = cluster_labels.detach().cpu()
+    else:
+        if len(cluster_labels) != len(results):
+            raise ValueError("cluster labels must align with episodes")
+        label_strings = [str(label) for label in cluster_labels]
+        unique_labels = sorted(set(label_strings))
+        label_codes = {label: index for index, label in enumerate(unique_labels)}
+        labels = torch.tensor(
+            [label_codes[label] for label in label_strings], dtype=torch.long
+        )
+    if labels.ndim != 1 or labels.shape[0] != rows.shape[0]:
+        raise ValueError("cluster labels must be one-dimensional and align with episodes")
+    if isinstance(n_resamples, bool) or not isinstance(n_resamples, int) or n_resamples < 1:
+        raise ValueError("n_resamples must be a positive integer")
+    if not math.isfinite(confidence) or not 0.0 < confidence < 1.0:
+        raise ValueError("confidence must be strictly between zero and one")
+    if isinstance(seed, bool) or not isinstance(seed, int) or not 0 <= seed < 2**63:
+        raise ValueError("seed must be a non-negative signed 64-bit integer")
+
+    cluster_count = int(torch.unique(labels).numel())
+    metadata = {
+        "method": "percentile_cluster_bootstrap",
+        "cluster_count": cluster_count,
+        "resamples": n_resamples,
+        "confidence": confidence,
+        "seed": seed,
+    }
+    if cluster_count < 2:
+        return {
+            **metadata,
+            "available": False,
+            "reason": "at least two clusters are required",
+            "metrics": {},
+        }
+
+    metric_names = tuple(_summarize_episode_rows(rows))
+    intervals = {}
+    for metric in metric_names:
+        interval = cluster_bootstrap_ci(
+            rows,
+            labels,
+            lambda sample, name=metric: _summarize_episode_rows(sample)[name],
+            n_resamples=n_resamples,
+            confidence=confidence,
+            seed=seed,
+        )
+        intervals[metric] = {"lower": float(interval[0]), "upper": float(interval[1])}
+    return {**metadata, "available": True, "metrics": intervals}

@@ -106,10 +106,16 @@ class OGBenchCacheCommandTests(unittest.TestCase):
             self.assertEqual(metadata["split"], "train")
             self.assertEqual(metadata["calibration_fraction"], 0.25)
             self.assertEqual(metadata["split_seed"], 4)
+            self.assertEqual(metadata["cluster_policy"], "trajectory")
             self.assertEqual(validation_metadata["cache_role"], "validation")
             self.assertEqual(validation_metadata["split"], "test")
             self.assertEqual(validation_metadata["calibration_fraction"], 0.0)
             self.assertEqual(validation_metadata["split_seed"], 4)
+            self.assertEqual(validation_metadata["cluster_policy"], "trajectory")
+            self.assertEqual(
+                result["train_manifest"]["cluster_ids"],
+                result["train_manifest"]["trajectory_ids"],
+            )
 
             pooler = CrossAttentionPooler(
                 latent_tokens=2,
@@ -192,6 +198,23 @@ class OGBenchCacheCommandTests(unittest.TestCase):
                         ),
                     ):
                         run_cache_ogbench(args)
+
+            manifest_path = train_output / "manifest.json"
+            manifest_payload = json.loads(manifest_path.read_text())
+            manifest_payload["cluster_ids"] = [args.env]
+            manifest_path.write_text(json.dumps(manifest_payload), encoding="utf-8")
+            with (
+                patch(
+                    "worldmodels.benchmarks.ogbench.make_env_and_datasets",
+                    return_value=(environment, dataset, dataset),
+                ),
+                patch(
+                    "worldmodels.vjepa.load_vjepa2_1_backbone",
+                    return_value=TinyBackbone(),
+                ),
+                self.assertRaisesRegex(ValueError, "per-trajectory cluster IDs"),
+            ):
+                run_cache_ogbench(args)
 
     def test_cache_command_requires_a_pooler_checkpoint_or_output(self) -> None:
         args = argparse.Namespace(

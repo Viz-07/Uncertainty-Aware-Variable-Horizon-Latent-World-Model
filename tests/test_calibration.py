@@ -235,6 +235,20 @@ class ClusterBootstrapTests(unittest.TestCase):
         )
         self.assertTrue(torch.equal(interval, repeated))
 
+    def test_cluster_bootstrap_accepts_row_valued_samples(self) -> None:
+        values = torch.tensor([[0.0, 10.0], [100.0, 20.0], [1.0, 30.0], [2.0, 40.0]])
+        labels = torch.tensor([0, 0, 1, 1])
+        interval = cluster_bootstrap_ci(
+            values,
+            labels,
+            lambda sample: sample[:, 0].mean() / sample[:, 1].mean(),
+            n_resamples=64,
+            seed=4,
+        )
+        self.assertEqual(interval.shape, (2,))
+        self.assertTrue(bool(torch.isfinite(interval).all()))
+        self.assertLessEqual(float(interval[0]), float(interval[1]))
+
     def test_cluster_bootstrap_validates_inputs(self) -> None:
         values = torch.tensor([0.0, 1.0, 2.0, 3.0])
         labels = torch.tensor([0, 0, 1, 1])
@@ -255,10 +269,10 @@ class ClusterBootstrapTests(unittest.TestCase):
         for options in invalid_options:
             with self.subTest(options=options), self.assertRaises(ValueError):
                 cluster_bootstrap_ci(values, labels, statistic, **options)
-        with self.assertRaisesRegex(ValueError, "one-dimensional"):
+        with self.assertRaisesRegex(ValueError, "one- or two-dimensional"):
+            cluster_bootstrap_ci(values.reshape(1, 2, 2), labels, statistic)
+        with self.assertRaisesRegex(ValueError, "matching leading dimensions"):
             cluster_bootstrap_ci(values.reshape(2, 2), labels, statistic)
-        with self.assertRaisesRegex(ValueError, "matching shapes"):
-            cluster_bootstrap_ci(values, labels[:3], statistic)
         with self.assertRaisesRegex(ValueError, "cannot be empty"):
             cluster_bootstrap_ci(values[:0], labels[:0], statistic)
         with self.assertRaisesRegex(ValueError, "at least two clusters"):

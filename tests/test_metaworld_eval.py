@@ -86,8 +86,15 @@ class MetaWorldEvaluationTests(unittest.TestCase):
                 seed=7,
                 use_render=False,
                 env_factory=lambda task: environments[task],
+                bootstrap_resamples=32,
             )
         self.assertEqual(report["summary"]["success_rate"], 1.0)
+        self.assertTrue(report["confidence_intervals"]["available"])
+        self.assertEqual(report["confidence_intervals"]["cluster_count"], 2)
+        self.assertEqual(
+            [result["cluster_id"] for result in report["results"]],
+            ["reach-v3", "push-v3", "reach-v3"],
+        )
         self.assertEqual(report["summary"]["planning_calls"], 1.0)
         self.assertEqual([result["task"] for result in report["results"]], [
             "reach-v3",
@@ -122,6 +129,8 @@ class MetaWorldEvaluationTests(unittest.TestCase):
             env_factory=lambda task: TinyMetaWorldEnvironment(),
         )
         self.assertEqual(len(report["results"]), 2)
+        self.assertFalse(report["confidence_intervals"]["available"])
+        self.assertEqual(report["confidence_intervals"]["cluster_count"], 1)
 
     def test_manifold_preset_requires_reference_cache(self) -> None:
         with self.assertRaisesRegex(ValueError, "requires a reference cache"):

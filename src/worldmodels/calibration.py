@@ -204,10 +204,12 @@ def cluster_bootstrap_ci(
         raise ValueError("confidence must be strictly between zero and one")
     if isinstance(seed, bool) or not isinstance(seed, int) or not 0 <= seed < 2**63:
         raise ValueError("seed must be a non-negative signed 64-bit integer")
-    if values.ndim != 1 or cluster_labels.ndim != 1:
-        raise ValueError("values and cluster_labels must be one-dimensional")
-    if values.shape != cluster_labels.shape:
-        raise ValueError("values and cluster_labels must have matching shapes")
+    if values.ndim not in (1, 2):
+        raise ValueError("values must be one- or two-dimensional")
+    if cluster_labels.ndim != 1:
+        raise ValueError("cluster_labels must be one-dimensional")
+    if values.shape[0] != cluster_labels.shape[0]:
+        raise ValueError("values and cluster_labels must have matching leading dimensions")
     if values.device != cluster_labels.device:
         raise ValueError("values and cluster_labels must be on the same device")
     if values.numel() == 0:

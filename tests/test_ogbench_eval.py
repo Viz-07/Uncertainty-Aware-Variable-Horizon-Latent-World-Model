@@ -78,10 +78,17 @@ class OGBenchEvaluationTests(unittest.TestCase):
             task_ids=(0, 1),
             env_factory=lambda name: environment,
             measure_flops=True,
+            bootstrap_resamples=32,
         )
         self.assertTrue(environment.closed)
         self.assertEqual(environment.task_ids, [0, 1, 0])
         self.assertEqual(report["summary"]["success_rate"], 1.0)
+        self.assertTrue(report["confidence_intervals"]["available"])
+        self.assertEqual(report["confidence_intervals"]["cluster_count"], 2)
+        self.assertEqual(
+            [item["cluster_id"] for item in report["results"]],
+            ["task-0", "task-1", "task-0"],
+        )
         self.assertEqual(len(report["results"]), 3)
         self.assertEqual([item["reset_seed"] for item in report["results"]], [7, 8, 9])
         self.assertEqual(len({item["initial_latent_sha256"] for item in report["results"]}), 1)
@@ -330,6 +337,8 @@ class SweepCommandTests(unittest.TestCase):
             stop_threshold=None,
             measure_flops=False,
             paired=False,
+            bootstrap_resamples=32,
+            bootstrap_confidence=0.9,
             flop_budget_per_plan=None,
             flop_tolerance=0.1,
             max_reference_states=8,
@@ -422,7 +431,28 @@ class SweepCommandTests(unittest.TestCase):
                         "mean_forward_passes": 5.0,
                         "mean_candidate_evaluations": 20.0,
                     },
-                    "results": [],
+                    "results": [
+                        {
+                            "task_id": task_id,
+                            "cluster_id": f"task-{task_id}",
+                            "episode": episode,
+                            "reset_seed": seed + episode,
+                            "initial_latent_sha256": "initial",
+                            "goal_latent_sha256": "goal",
+                            "success": bool(seed % 2),
+                            "steps": 1,
+                            "total_reward": float(seed),
+                            "planning_seconds": 0.001 * (seed + 1),
+                            "planning_calls": 1,
+                            "downshifts": 0,
+                            "mean_trusted_steps": 1.0,
+                            "forward_passes": 5,
+                            "candidate_evaluations": 20,
+                            "predictor_flops": 100,
+                            "predictor_flops_by_plan": [100],
+                        }
+                        for episode, task_id in enumerate((0, 1))
+                    ],
                 }
 
             with (
@@ -481,6 +511,16 @@ class SweepCommandTests(unittest.TestCase):
             self.assertEqual(metrics["seed_count"], 5)
             self.assertAlmostEqual(metrics["success_rate"]["mean"], 0.2)
             self.assertAlmostEqual(metrics["success_rate"]["std"], 0.02**0.5)
+            self.assertIsNotNone(metrics["success_rate"]["confidence_interval"])
+            self.assertEqual(
+                metrics["success_rate"]["confidence_interval"]["cluster_count"], 5
+            )
+            self.assertTrue(
+                metrics["pooled_episode_confidence_intervals"]["available"]
+            )
+            self.assertEqual(
+                metrics["pooled_episode_confidence_intervals"]["cluster_count"], 2
+            )
             self.assertEqual(metrics["mean_forward_passes"]["mean"], 5.0)
             self.assertTrue(
                 all(run["evaluation_wall_seconds"] >= 0 for run in result["runs"])

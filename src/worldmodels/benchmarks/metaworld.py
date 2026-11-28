@@ -15,7 +15,11 @@ from torch import Tensor
 from ..cache import CacheManifest, load_cache_manifest, save_trajectory_cache
 from ..compute_matching import latent_fingerprint
 from ..data import Trajectory
-from ..evaluation import evaluate_episode, summarize_episodes
+from ..evaluation import (
+    clustered_episode_confidence_intervals,
+    evaluate_episode,
+    summarize_episodes,
+)
 from ..experiments import apply_stop_threshold, get_preset
 from ..model import JumpPredictor
 from ..planner import AdaptiveCEMPlanner
@@ -570,6 +574,8 @@ def evaluate_metaworld(
     stop_on_success: bool = True,
     env_factory: Callable[..., Any] | None = None,
     measure_flops: bool = False,
+    bootstrap_resamples: int = 1000,
+    bootstrap_confidence: float = 0.95,
 ) -> dict[str, Any]:
     if episodes < 1 or max_steps < 1:
         raise ValueError("episodes and max-steps must be positive")
@@ -637,6 +643,7 @@ def evaluate_metaworld(
     generator = torch.Generator(device=device).manual_seed(seed + 1000)
     results = []
     episode_results = []
+    episode_clusters: list[str] = []
     try:
         for task in tasks:
             latent_environments[task] = MetaWorldLatentEnvironment(
@@ -669,9 +676,11 @@ def evaluate_metaworld(
                 generator=generator,
             )
             episode_results.append(episode_result)
+            episode_clusters.append(task)
             results.append(
                 {
                     "task": task,
+                    "cluster_id": task,
                     "episode": episode_index,
                     "reset_seed": seed + episode_index,
                     "initial_latent_sha256": latent_fingerprint(initial_latent),
@@ -709,5 +718,12 @@ def evaluate_metaworld(
             str(Path(reference_cache).resolve()) if reference_cache is not None else None
         ),
         "summary": summarize_episodes(episode_results),
+        "confidence_intervals": clustered_episode_confidence_intervals(
+            episode_results,
+            episode_clusters,
+            n_resamples=bootstrap_resamples,
+            confidence=bootstrap_confidence,
+            seed=seed,
+        ),
         "results": results,
     }

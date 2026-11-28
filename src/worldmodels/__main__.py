@@ -13,6 +13,7 @@ import torch
 from torch.utils.data import DataLoader
 
 from .cache import load_cache_manifest
+from .calibration import cluster_bootstrap_ci
 from .checkpoint import load_checkpoint, save_checkpoint
 from .config import DataConfig, ModelConfig, PlannerConfig, TrainingConfig, set_seed
 from .data import (
@@ -21,7 +22,12 @@ from .data import (
     synthetic_trajectories,
 )
 from .diagnostics import evaluate_latent_batches, evaluate_uncertainty_regimes
-from .evaluation import evaluate_episode, summarize_episodes
+from .evaluation import (
+    EpisodeResult,
+    clustered_episode_confidence_intervals,
+    evaluate_episode,
+    summarize_episodes,
+)
 from .model import JumpPredictor
 from .planner import AdaptiveCEMPlanner
 from .synthetic import SyntheticEnvironmentConfig, SyntheticLatentEnvironment
@@ -639,12 +645,14 @@ def run_cache_ogbench(args: argparse.Namespace) -> dict[str, object]:
             "split": "train",
             "calibration_fraction": args.calibration_fraction,
             "split_seed": args.seed,
+            "cluster_policy": "trajectory",
         },
         validation_output: {
             "cache_role": "validation",
             "split": "test",
             "calibration_fraction": 0.0,
             "split_seed": args.seed,
+            "cluster_policy": "trajectory",
         },
     }
     resume = getattr(args, "resume", False)
@@ -654,6 +662,15 @@ def run_cache_ogbench(args: argparse.Namespace) -> dict[str, object]:
             if not resume:
                 raise FileExistsError(f"cache directory is not empty: {cache_path}")
             manifest = load_cache_manifest(cache_path)
+            if any(
+                cluster_id != trajectory_id
+                for cluster_id, trajectory_id in zip(
+                    manifest.cluster_ids, manifest.trajectory_ids, strict=True
+                )
+            ):
+                raise ValueError(
+                    "existing OGBench cache must use per-trajectory cluster IDs"
+                )
             if (
                 args.max_trajectories is not None
                 and manifest.num_trajectories > args.max_trajectories
@@ -725,6 +742,7 @@ def run_cache_ogbench(args: argparse.Namespace) -> dict[str, object]:
                 or previous.get("calibration_fraction")
                 != cache_policy["calibration_fraction"]
                 or previous.get("split_seed") != cache_policy["split_seed"]
+                or previous.get("cluster_policy") != cache_policy["cluster_policy"]
             ):
                 raise ValueError("resume extraction settings do not match the existing cache")
     env = None
@@ -753,7 +771,6 @@ def run_cache_ogbench(args: argparse.Namespace) -> dict[str, object]:
             resume=resume,
             trajectory_id_prefix=f"{args.env}-train",
             split="train",
-            cluster_id=args.env,
             calibration_fraction=args.calibration_fraction,
             split_seed=args.seed,
         )
@@ -768,7 +785,6 @@ def run_cache_ogbench(args: argparse.Namespace) -> dict[str, object]:
             resume=resume,
             trajectory_id_prefix=f"{args.env}-validation",
             split="test",
-            cluster_id=f"{args.env}-validation",
             calibration_fraction=0.0,
             split_seed=args.seed,
         )
@@ -1050,6 +1066,13 @@ def _evaluation_planner_overrides(args: argparse.Namespace) -> dict[str, object]
     }
 
 
+def _evaluation_bootstrap_options(args: argparse.Namespace) -> dict[str, object]:
+    return {
+        "bootstrap_resamples": getattr(args, "bootstrap_resamples", 1000),
+        "bootstrap_confidence": getattr(args, "bootstrap_confidence", 0.95),
+    }
+
+
 def _write_json_report(report: dict[str, object], output: str | None) -> None:
     if output is None:
         return
@@ -1103,6 +1126,7 @@ def run_eval_ogbench(args: argparse.Namespace) -> dict[str, object]:
         device=device,
         task_ids=args.task_ids,
         max_reference_states=args.max_reference_states,
+        **_evaluation_bootstrap_options(args),
     )
     report["checkpoint"] = str(Path(args.checkpoint).resolve())
     report["encoder_checkpoint"] = str(Path(args.encoder_checkpoint).resolve())
@@ -1154,6 +1178,7 @@ def run_eval_ogbench_curve(args: argparse.Namespace) -> dict[str, object]:
             device=device,
             task_ids=args.task_ids,
             max_reference_states=args.max_reference_states,
+            **_evaluation_bootstrap_options(args),
         )
         results.append(
             {
@@ -1224,6 +1249,7 @@ def run_eval_metaworld(args: argparse.Namespace) -> dict[str, object]:
         seed=args.seed,
         device=device,
         max_reference_states=args.max_reference_states,
+        **_evaluation_bootstrap_options(args),
     )
     report["checkpoint"] = str(Path(args.checkpoint).resolve())
     report["encoder_checkpoint"] = str(Path(args.encoder_checkpoint).resolve())
@@ -1411,7 +1437,118 @@ def _resolve_sweep_validation_reports(
     return evidence
 
 
-def _summarize_sweep_runs(runs: list[dict[str, object]]) -> dict[str, object]:
+def _seed_confidence_interval(
+    values: list[float],
+    *,
+    n_resamples: int,
+    confidence: float,
+) -> dict[str, object] | None:
+    if len(values) < 2:
+        return None
+    interval = cluster_bootstrap_ci(
+        torch.tensor(values, dtype=torch.float64),
+        torch.arange(len(values), dtype=torch.long),
+        lambda sample: sample.mean(),
+        n_resamples=n_resamples,
+        confidence=confidence,
+        seed=0,
+    )
+    return {
+        "lower": float(interval[0]),
+        "upper": float(interval[1]),
+        "method": "percentile_cluster_bootstrap",
+        "cluster_count": len(values),
+        "resamples": n_resamples,
+        "confidence": confidence,
+        "seed": 0,
+    }
+
+
+def _pooled_episode_confidence_intervals(
+    runs: list[dict[str, object]],
+    *,
+    n_resamples: int,
+    confidence: float,
+) -> dict[str, object]:
+    required_fields = {
+        "success",
+        "steps",
+        "total_reward",
+        "planning_seconds",
+        "planning_calls",
+        "downshifts",
+        "mean_trusted_steps",
+        "forward_passes",
+        "candidate_evaluations",
+        "predictor_flops",
+    }
+    episodes: list[EpisodeResult] = []
+    cluster_labels: list[str] = []
+    for run in runs:
+        report = run.get("report")
+        if not isinstance(report, dict) or not isinstance(report.get("results"), list):
+            return {
+                "available": False,
+                "reason": "run report does not contain episode results",
+                "metrics": {},
+            }
+        for item in report["results"]:
+            if not isinstance(item, dict) or not required_fields.issubset(item):
+                return {
+                    "available": False,
+                    "reason": "episode results are missing required metrics",
+                    "metrics": {},
+                }
+            cluster_id = item.get("cluster_id")
+            if cluster_id is None:
+                cluster_id = item.get("task_id", item.get("task"))
+            if cluster_id is None:
+                return {
+                    "available": False,
+                    "reason": "episode results are missing task cluster identifiers",
+                    "metrics": {},
+                }
+            episodes.append(
+                EpisodeResult(
+                    success=bool(item["success"]),
+                    steps=int(item["steps"]),
+                    total_reward=float(item["total_reward"]),
+                    planning_seconds=float(item["planning_seconds"]),
+                    planning_calls=int(item["planning_calls"]),
+                    downshifts=int(item["downshifts"]),
+                    mean_trusted_steps=float(item["mean_trusted_steps"]),
+                    forward_passes=int(item["forward_passes"]),
+                    candidate_evaluations=int(item["candidate_evaluations"]),
+                    predictor_flops=int(item["predictor_flops"]),
+                    predictor_flops_by_plan=tuple(
+                        int(value) for value in item.get("predictor_flops_by_plan", ())
+                    ),
+                )
+            )
+            cluster_labels.append(str(cluster_id))
+    if not episodes:
+        return {
+            "available": False,
+            "reason": "no episode results are available",
+            "metrics": {},
+        }
+    result = clustered_episode_confidence_intervals(
+        episodes,
+        cluster_labels,
+        n_resamples=n_resamples,
+        confidence=confidence,
+        seed=0,
+    )
+    result["method"] = "percentile_task_cluster_bootstrap_across_seeds"
+    return result
+
+
+def _summarize_sweep_runs(
+    runs: list[dict[str, object]],
+    *,
+    bootstrap_resamples: int = 1000,
+    bootstrap_confidence: float = 0.95,
+) -> dict[str, object]:
     presets = sorted({str(run["preset"]) for run in runs})
     summary: dict[str, object] = {}
     for preset in presets:
@@ -1434,7 +1571,15 @@ def _summarize_sweep_runs(runs: list[dict[str, object]]) -> dict[str, object]:
             ]
             average = sum(values) / len(values)
             variance = sum((value - average) ** 2 for value in values) / len(values)
-            metrics[metric] = {"mean": average, "std": variance**0.5}
+            metrics[metric] = {
+                "mean": average,
+                "std": variance**0.5,
+                "confidence_interval": _seed_confidence_interval(
+                    values,
+                    n_resamples=bootstrap_resamples,
+                    confidence=bootstrap_confidence,
+                ),
+            }
         for metric in (
             "total_flops",
             "flops_per_episode",
@@ -1455,7 +1600,19 @@ def _summarize_sweep_runs(runs: list[dict[str, object]]) -> dict[str, object]:
                     "mean": average,
                     "std": variance**0.5,
                     "measured_seed_count": len(values),
+                    "confidence_interval": _seed_confidence_interval(
+                        values,
+                        n_resamples=bootstrap_resamples,
+                        confidence=bootstrap_confidence,
+                    ),
                 }
+        metrics["pooled_episode_confidence_intervals"] = (
+            _pooled_episode_confidence_intervals(
+                selected,
+                n_resamples=bootstrap_resamples,
+                confidence=bootstrap_confidence,
+            )
+        )
         summary[preset] = metrics
     return summary
 
@@ -1475,6 +1632,16 @@ def run_sweep(args: argparse.Namespace) -> dict[str, object]:
     paired = bool(getattr(args, "paired", False))
     flop_budget = getattr(args, "flop_budget_per_plan", None)
     flop_tolerance = getattr(args, "flop_tolerance", 0.1)
+    bootstrap_resamples = getattr(args, "bootstrap_resamples", 1000)
+    bootstrap_confidence = getattr(args, "bootstrap_confidence", 0.95)
+    if (
+        isinstance(bootstrap_resamples, bool)
+        or not isinstance(bootstrap_resamples, int)
+        or bootstrap_resamples < 1
+    ):
+        raise ValueError("bootstrap-resamples must be a positive integer")
+    if not math.isfinite(bootstrap_confidence) or not 0.0 < bootstrap_confidence < 1.0:
+        raise ValueError("bootstrap-confidence must be strictly between zero and one")
     if paired:
         if len(presets) < 2:
             raise ValueError("paired sweeps require at least two presets")
@@ -1542,6 +1709,8 @@ def run_sweep(args: argparse.Namespace) -> dict[str, object]:
         "paired": paired,
         "flop_budget_per_plan": flop_budget,
         "flop_tolerance": flop_tolerance,
+        "bootstrap_resamples": bootstrap_resamples,
+        "bootstrap_confidence": bootstrap_confidence,
     }
     output_path = Path(args.output)
     if output_path.is_file():
@@ -1645,6 +1814,7 @@ def run_sweep(args: argparse.Namespace) -> dict[str, object]:
                         task_ids=args.task_ids,
                         max_reference_states=args.max_reference_states,
                         measure_flops=args.measure_flops,
+                        **_evaluation_bootstrap_options(args),
                     )
                 else:
                     evaluation = evaluate_metaworld(
@@ -1662,6 +1832,7 @@ def run_sweep(args: argparse.Namespace) -> dict[str, object]:
                         device=device,
                         max_reference_states=args.max_reference_states,
                         measure_flops=args.measure_flops,
+                        **_evaluation_bootstrap_options(args),
                     )
             total_flops = (
                 flop_counter.get_total_flops() if args.measure_flops else None
@@ -1718,9 +1889,17 @@ def run_sweep(args: argparse.Namespace) -> dict[str, object]:
                 }
             )
             report["model_load_seconds"] = model_load_seconds
-            report["summary"] = _summarize_sweep_runs(runs)
+            report["summary"] = _summarize_sweep_runs(
+                runs,
+                bootstrap_resamples=bootstrap_resamples,
+                bootstrap_confidence=bootstrap_confidence,
+            )
             _write_json_report(report, args.output)
-    report["summary"] = _summarize_sweep_runs(runs)
+    report["summary"] = _summarize_sweep_runs(
+        runs,
+        bootstrap_resamples=bootstrap_resamples,
+        bootstrap_confidence=bootstrap_confidence,
+    )
     if paired:
         from .compute_matching import audit_paired_sweep
 
@@ -1962,6 +2141,8 @@ def main() -> None:
     eval_ogbench_curve.add_argument("--pooler-layers", type=int, default=2)
     eval_ogbench_curve.add_argument("--encoder-dtype", default="float32")
     eval_ogbench_curve.add_argument("--seed", type=int, default=0)
+    eval_ogbench_curve.add_argument("--bootstrap-resamples", type=int, default=1000)
+    eval_ogbench_curve.add_argument("--bootstrap-confidence", type=float, default=0.95)
     eval_ogbench_curve.add_argument("--device", default="auto")
     eval_ogbench_curve.set_defaults(handler=run_eval_ogbench_curve)
 
@@ -2041,6 +2222,8 @@ def main() -> None:
     eval_ogbench.add_argument("--pooler-layers", type=int, default=2)
     eval_ogbench.add_argument("--encoder-dtype", default="float32")
     eval_ogbench.add_argument("--seed", type=int, default=0)
+    eval_ogbench.add_argument("--bootstrap-resamples", type=int, default=1000)
+    eval_ogbench.add_argument("--bootstrap-confidence", type=float, default=0.95)
     eval_ogbench.add_argument("--device", default="auto")
     eval_ogbench.set_defaults(handler=run_eval_ogbench)
 
@@ -2076,6 +2259,8 @@ def main() -> None:
     eval_metaworld.add_argument("--pooler-layers", type=int, default=2)
     eval_metaworld.add_argument("--encoder-dtype", default="float32")
     eval_metaworld.add_argument("--seed", type=int, default=0)
+    eval_metaworld.add_argument("--bootstrap-resamples", type=int, default=1000)
+    eval_metaworld.add_argument("--bootstrap-confidence", type=float, default=0.95)
     eval_metaworld.add_argument("--device", default="auto")
     eval_metaworld.set_defaults(handler=run_eval_metaworld)
 
@@ -2113,6 +2298,8 @@ def main() -> None:
         ],
     )
     sweep.add_argument("--seeds", type=int, nargs="+", default=[0, 1, 2, 3, 4])
+    sweep.add_argument("--bootstrap-resamples", type=int, default=1000)
+    sweep.add_argument("--bootstrap-confidence", type=float, default=0.95)
     sweep.add_argument("--output", required=True)
     sweep.add_argument("--episodes", type=int, default=10)
     sweep.add_argument("--max-steps", type=int, default=50)
