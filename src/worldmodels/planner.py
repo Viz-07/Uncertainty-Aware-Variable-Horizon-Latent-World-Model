@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import time
 from dataclasses import dataclass
+from typing import Protocol, runtime_checkable
 
 import torch
 from torch import Tensor, nn
@@ -27,6 +28,16 @@ class PlanResult:
     iterations_run: int = 0
     deadline_limited: bool = False
     simulator_steps: int = 0
+
+
+@runtime_checkable
+class PlannerProtocol(Protocol):
+    def plan(
+        self,
+        z_t: Tensor,
+        goal_z: Tensor,
+        generator: torch.Generator | None = None,
+    ) -> PlanResult: ...
 
 
 class AdaptiveCEMPlanner:

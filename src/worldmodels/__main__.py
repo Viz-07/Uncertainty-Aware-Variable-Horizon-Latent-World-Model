@@ -8,10 +8,18 @@ import time
 from contextlib import nullcontext
 from dataclasses import asdict, replace
 from pathlib import Path
+from typing import Any
 
 import torch
 from torch.utils.data import DataLoader
 
+from .baselines import (
+    OFFICIAL_TDMPC2_REVISION,
+    evaluate_tdmpc2_metaworld,
+    evaluate_tdmpc2_ogbench,
+    import_tdmpc2_checkpoint,
+    load_tdmpc2_agent,
+)
 from .cache import load_cache_manifest
 from .calibration import cluster_bootstrap_ci
 from .checkpoint import load_checkpoint, save_checkpoint
@@ -440,6 +448,95 @@ def run_train(args: argparse.Namespace) -> dict[str, object]:
             for name in ("train", "calibration", "test")
         },
     }
+
+
+def run_import_tdmpc2_checkpoint(args: argparse.Namespace) -> dict[str, object]:
+    metadata = import_tdmpc2_checkpoint(
+        args.source_checkpoint,
+        args.source_config,
+        args.output,
+        source_revision=args.source_revision,
+        metadata={"import_command": "import-tdmpc2-checkpoint"},
+    )
+    report: dict[str, object] = {
+        "baseline_id": "tdmpc2",
+        "method_kind": "external_baseline",
+        "comparison_role": "strong_baseline",
+        "is_adaptive_planner_ablation": False,
+        "checkpoint": str(Path(args.output).resolve()),
+        "checkpoint_identity": _sweep_artifact_identity(args.output),
+        "provenance": metadata,
+        "scientific_status": "checkpoint_import_only_not_a_benchmark_result",
+    }
+    _write_json_report(report, args.report)
+    return report
+
+
+def _load_tdmpc2_runtime(args: argparse.Namespace) -> tuple[Any, dict[str, Any]]:
+    agent, runtime = load_tdmpc2_agent(args.checkpoint, args.upstream_root)
+    runtime["checkpoint"] = str(Path(args.checkpoint).resolve())
+    runtime["checkpoint_identity"] = _sweep_artifact_identity(args.checkpoint)
+    return agent, runtime
+
+
+def _release_tdmpc2_runtime(agent: Any) -> None:
+    del agent
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+
+
+def run_eval_tdmpc2_ogbench(args: argparse.Namespace) -> dict[str, object]:
+    if args.episodes < 1 or args.max_steps < 1:
+        raise ValueError("episodes and max-steps must be positive")
+    agent, runtime = _load_tdmpc2_runtime(args)
+    try:
+        report = evaluate_tdmpc2_ogbench(
+            agent,
+            args.env,
+            provenance=runtime["checkpoint_provenance"],
+            goal_conditioning=args.goal_conditioning,
+            episodes=args.episodes,
+            max_steps=args.max_steps,
+            seed=args.seed,
+            task_ids=args.task_ids,
+            measure_flops=args.measure_flops,
+            bootstrap_resamples=args.bootstrap_resamples,
+            bootstrap_confidence=args.bootstrap_confidence,
+        )
+    finally:
+        _release_tdmpc2_runtime(agent)
+    report["runtime"] = runtime
+    report["baseline_source_url"] = "https://github.com/nicklashansen/tdmpc2"
+    report["paired_sweep_supported"] = False
+    _write_json_report(report, args.output)
+    return report
+
+
+def run_eval_tdmpc2_metaworld(args: argparse.Namespace) -> dict[str, object]:
+    if len(args.tasks) != 1:
+        raise ValueError("--tasks requires exactly one task for a single-task checkpoint")
+    if args.episodes < 1 or args.max_steps < 1:
+        raise ValueError("episodes and max-steps must be positive")
+    agent, runtime = _load_tdmpc2_runtime(args)
+    try:
+        report = evaluate_tdmpc2_metaworld(
+            agent,
+            args.tasks,
+            provenance=runtime["checkpoint_provenance"],
+            episodes=args.episodes,
+            max_steps=args.max_steps,
+            seed=args.seed,
+            measure_flops=args.measure_flops,
+            bootstrap_resamples=args.bootstrap_resamples,
+            bootstrap_confidence=args.bootstrap_confidence,
+        )
+    finally:
+        _release_tdmpc2_runtime(agent)
+    report["runtime"] = runtime
+    report["baseline_source_url"] = "https://github.com/nicklashansen/tdmpc2"
+    report["paired_sweep_supported"] = False
+    _write_json_report(report, args.output)
+    return report
 
 
 def run_validate(args: argparse.Namespace) -> dict[str, object]:
@@ -1961,6 +2058,56 @@ def main() -> None:
     smoke.add_argument("--device", default="cpu")
     smoke.add_argument("--output")
     smoke.set_defaults(handler=run_smoke)
+
+    import_tdmpc2 = subparsers.add_parser(
+        "import-tdmpc2-checkpoint",
+        help="safely import an official TD-MPC2 checkpoint and JSON config",
+    )
+    import_tdmpc2.add_argument("--source-checkpoint", required=True)
+    import_tdmpc2.add_argument("--source-config", required=True)
+    import_tdmpc2.add_argument("--output", required=True)
+    import_tdmpc2.add_argument(
+        "--source-revision",
+        default=OFFICIAL_TDMPC2_REVISION,
+    )
+    import_tdmpc2.add_argument("--report")
+    import_tdmpc2.set_defaults(handler=run_import_tdmpc2_checkpoint)
+
+    eval_tdmpc2_ogbench = subparsers.add_parser(
+        "eval-tdmpc2-ogbench",
+        help="evaluate an imported single-task TD-MPC2 baseline on OGBench states",
+    )
+    eval_tdmpc2_ogbench.add_argument("--checkpoint", required=True)
+    eval_tdmpc2_ogbench.add_argument("--upstream-root", required=True)
+    eval_tdmpc2_ogbench.add_argument("--env", required=True)
+    eval_tdmpc2_ogbench.add_argument(
+        "--goal-conditioning", choices=("none", "concat"), default="concat"
+    )
+    eval_tdmpc2_ogbench.add_argument("--task-ids", type=int, nargs="+", default=[1])
+    eval_tdmpc2_ogbench.add_argument("--episodes", type=int, default=10)
+    eval_tdmpc2_ogbench.add_argument("--max-steps", type=int, default=50)
+    eval_tdmpc2_ogbench.add_argument("--seed", type=int, default=0)
+    eval_tdmpc2_ogbench.add_argument("--measure-flops", action="store_true")
+    eval_tdmpc2_ogbench.add_argument("--bootstrap-resamples", type=int, default=1000)
+    eval_tdmpc2_ogbench.add_argument("--bootstrap-confidence", type=float, default=0.95)
+    eval_tdmpc2_ogbench.add_argument("--output")
+    eval_tdmpc2_ogbench.set_defaults(handler=run_eval_tdmpc2_ogbench)
+
+    eval_tdmpc2_metaworld = subparsers.add_parser(
+        "eval-tdmpc2-metaworld",
+        help="evaluate an imported single-task TD-MPC2 baseline on Meta-World",
+    )
+    eval_tdmpc2_metaworld.add_argument("--checkpoint", required=True)
+    eval_tdmpc2_metaworld.add_argument("--upstream-root", required=True)
+    eval_tdmpc2_metaworld.add_argument("--tasks", nargs="+", required=True)
+    eval_tdmpc2_metaworld.add_argument("--episodes", type=int, default=10)
+    eval_tdmpc2_metaworld.add_argument("--max-steps", type=int, default=100)
+    eval_tdmpc2_metaworld.add_argument("--seed", type=int, default=0)
+    eval_tdmpc2_metaworld.add_argument("--measure-flops", action="store_true")
+    eval_tdmpc2_metaworld.add_argument("--bootstrap-resamples", type=int, default=1000)
+    eval_tdmpc2_metaworld.add_argument("--bootstrap-confidence", type=float, default=0.95)
+    eval_tdmpc2_metaworld.add_argument("--output")
+    eval_tdmpc2_metaworld.set_defaults(handler=run_eval_tdmpc2_metaworld)
 
     train_pooler = subparsers.add_parser(
         "train-pooler",

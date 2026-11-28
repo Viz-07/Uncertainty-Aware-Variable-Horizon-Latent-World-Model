@@ -133,6 +133,22 @@ Evaluation reports include percentile bootstrap confidence intervals over task c
 
 For compute-matched comparisons, add `--paired --flop-budget-per-plan N --flop-tolerance 0.1`. This calibrates each checkpoint's predictor FLOPs, allocates CEM candidates and iterations under the worst-case coarse-plus-fine schedule, fingerprints paired initial/goal latents, and fails if achieved per-plan predictor FLOPs exceed the budget or differ beyond the tolerance. Add `--wall-budget-per-plan S --wall-tolerance 0.1` to apply the same soft deadline to each planning call and audit paired per-plan latencies; the coarse and fine schedules share one deadline, at least one CEM iteration always runs, and refinement is skipped when the coarse pass exhausts it. Because deadlines are checked between iterations, an indivisible iteration or the first mandatory iteration may exceed the requested budget and is rejected when it exceeds the tolerance. Standalone `eval-ogbench`, `eval-ogbench-curve`, and `eval-metaworld` also accept `--wall-budget-per-plan`. Reports retain per-plan FLOP and latency traces plus deadline-limited counts; without a wall budget, wall-clock matching remains explicitly unclaimed.
 
+### TD-MPC2 strong baseline
+
+TD-MPC2 is registered as a separate external strong baseline, not an adaptive-planner preset or ablation. The adapter pins official source revision `332f19e4aba4bffe2dc736f45ea7f7bdc585903a`, imports model weights with `torch.load(..., weights_only=True)`, records checkpoint/config SHA-256 and source-revision provenance, and loads the pinned upstream agent through its dictionary API without invoking upstream unsafe deserialization.
+
+```bash
+python -m worldmodels import-tdmpc2-checkpoint \
+  --source-checkpoint third_party/tdmpc2.pt --source-config third_party/tdmpc2.json \
+  --output checkpoints/tdmpc2-baseline.pt --report outputs/tdmpc2-import.json
+python -m worldmodels eval-tdmpc2-ogbench --help
+python -m worldmodels eval-tdmpc2-metaworld --help
+```
+
+The state-only execution path requires CUDA because the official agent constructs optimizers with `capturable=True`. OGBench uses raw state observations with reset-info goals concatenated along dimension 0. Meta-World V3 uses the full goal-observable state vector and reproduces the official two underlying environment steps per agent action; its CLI timeout defaults to 100 actions. Reports include raw reset/goal SHA-256 identities, episode and task-cluster intervals, and optional total `agent.act()` FLOPs labeled separately from JumpPredictor FLOPs.
+
+This integration is engineering smoke coverage only: no official checkpoint has been trained or evaluated on real CUDA yet. It currently accepts one task per single-task checkpoint, does not implement cross-representation paired reset/goal auditing, and is explicitly ineligible for the paired adaptive-planner FLOP audit. Compute-matched baseline profiles, multi-task checkpoint maps, and resumable five-seed sweeps remain pending.
+
 ### Exact simulator upper bound
 
 Select `--preset simulator_oracle` in standalone OGBench or Meta-World evaluation to run CEM against the true environment reward. Each candidate is rolled out with the actual MuJoCo simulator after restoring a checkpoint containing the full `MjData`, wrapper Python state, and RNG state; the same checkpoint is restored after the candidate and after planning finishes. Candidate scoring does not use the learned predictor or encoder. The default privileged horizon is 8 with 2 executed actions, and `--candidates`, `--iterations`, `--elites`, `--execute-steps`, and `--wall-budget-per-plan` remain configurable.
@@ -144,6 +160,7 @@ Oracle reports identify `planner_kind = exact_simulator_cem` and include candida
 - `src/worldmodels/model.py`: variable-step predictor and losses.
 - `src/worldmodels/planner.py`: adaptive coarse-to-fine CEM.
 - `src/worldmodels/oracle.py`: exact simulator-state CEM upper bound.
+- `src/worldmodels/baselines/`: pinned TD-MPC2 external baseline adapter.
 - `src/worldmodels/vjepa.py`: frozen V-JEPA 2.1 encoder integration.
 - `src/worldmodels/benchmarks/`: OGBench and Meta-World adapters.
 - `src/worldmodels/diagnostics.py`: direct/iterated and uncertainty-regime evaluation.

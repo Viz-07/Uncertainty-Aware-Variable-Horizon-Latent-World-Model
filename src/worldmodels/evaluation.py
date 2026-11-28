@@ -10,7 +10,7 @@ import torch
 from torch import Tensor
 
 from .calibration import cluster_bootstrap_ci
-from .planner import AdaptiveCEMPlanner
+from .planner import PlannerProtocol
 
 
 @dataclass(frozen=True)
@@ -44,7 +44,7 @@ StepFunction = Callable[[Tensor], StepResult]
 
 
 def evaluate_episode(
-    planner: AdaptiveCEMPlanner,
+    planner: PlannerProtocol,
     initial_latent: Tensor,
     goal_latent: Tensor,
     step_function: StepFunction,
