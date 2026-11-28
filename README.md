@@ -53,6 +53,8 @@ python -m worldmodels sweep --help
 
 Use the `ogbench`, `metaworld`, or `benchmarks` optional dependency group for the corresponding environment. Long extraction jobs should run one at a time with conservative batch sizes and `--resume`. Horizon-collapse curves reject checkpoints whose metadata does not certify train-split, matching-seed, k=1-only training.
 
+With `--use-memmap-dataset`, cache extraction reads prepared arrays directly and does not construct a simulator, so it can run on hosts where navigation environment construction is unavailable. Closed-loop evaluation still requires a supported benchmark runtime.
+
 ### Leakage-free training and calibration
 
 OGBench training trajectories are assigned deterministically to train/calibration splits; official validation trajectories remain test-only. Meta-World fitting is restricted to the 13 training tasks. Production caches should use shard size 64.

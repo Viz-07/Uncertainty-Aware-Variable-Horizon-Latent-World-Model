@@ -611,7 +611,6 @@ def run_cache_ogbench(args: argparse.Namespace) -> dict[str, object]:
         build_ogbench_latent_cache,
         load_ogbench_memmap_dataset,
         make_env_and_datasets,
-        make_ogbench_env,
     )
     from .encoder import CrossAttentionPooler, PatchLatentEncoder
     from .vjepa import load_vjepa2_1_backbone
@@ -748,7 +747,6 @@ def run_cache_ogbench(args: argparse.Namespace) -> dict[str, object]:
     env = None
     try:
         if args.use_memmap_dataset:
-            env = make_ogbench_env(args.env)
             dataset_root = Path(args.dataset_dir)
             train_dataset = load_ogbench_memmap_dataset(dataset_root / args.env)
             validation_dataset = load_ogbench_memmap_dataset(

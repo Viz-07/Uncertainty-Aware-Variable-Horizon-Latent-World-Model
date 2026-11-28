@@ -216,6 +216,64 @@ class OGBenchCacheCommandTests(unittest.TestCase):
             ):
                 run_cache_ogbench(args)
 
+    def test_memmap_cache_does_not_construct_an_environment(self) -> None:
+        dataset = {
+            "observations": torch.zeros(2, 8, 8, 3, dtype=torch.uint8),
+            "actions": torch.zeros(2, 2),
+            "terminals": torch.tensor([True, True]),
+            "valids": torch.tensor([True, False]),
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            encoder_checkpoint = root / "vjepa.pt"
+            encoder_checkpoint.touch()
+            args = argparse.Namespace(
+                env="visual-cube-single-play-v0",
+                encoder_checkpoint=str(encoder_checkpoint),
+                train_output=str(root / "train"),
+                validation_output=str(root / "validation"),
+                vjepa_model="large",
+                vjepa_repo="facebookresearch/vjepa2",
+                pooler_checkpoint=None,
+                pooler_output=str(root / "pooler.pt"),
+                latent_tokens=2,
+                latent_dim=8,
+                pooler_heads=2,
+                pooler_layers=1,
+                encoder_dtype="float32",
+                batch_size=2,
+                shard_size=1,
+                max_trajectories=None,
+                calibration_fraction=0.25,
+                dataset_dir=str(root / "datasets"),
+                use_memmap_dataset=True,
+                regular_dataset=False,
+                seed=4,
+                device="cpu",
+                resume=False,
+            )
+            with (
+                patch(
+                    "worldmodels.benchmarks.ogbench.load_ogbench_memmap_dataset",
+                    return_value=dataset,
+                ),
+                patch(
+                    "worldmodels.benchmarks.ogbench.make_ogbench_env",
+                    side_effect=AssertionError("memmap extraction must not build an env"),
+                ),
+                patch(
+                    "worldmodels.benchmarks.ogbench.make_env_and_datasets",
+                    side_effect=AssertionError("memmap extraction must load arrays"),
+                ),
+                patch(
+                    "worldmodels.vjepa.load_vjepa2_1_backbone",
+                    return_value=TinyBackbone(),
+                ),
+            ):
+                result = run_cache_ogbench(args)
+            self.assertEqual(result["train_manifest"]["num_trajectories"], 1)
+            self.assertEqual(result["validation_manifest"]["num_trajectories"], 1)
+
     def test_cache_command_requires_a_pooler_checkpoint_or_output(self) -> None:
         args = argparse.Namespace(
             batch_size=1,
