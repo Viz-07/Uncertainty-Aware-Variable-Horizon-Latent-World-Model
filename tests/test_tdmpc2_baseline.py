@@ -1,9 +1,11 @@
 import json
+import sys
 import tempfile
 import unittest
 from argparse import Namespace
 from pathlib import Path
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
+from unittest.mock import patch
 
 import torch
 
@@ -15,6 +17,7 @@ from worldmodels.baselines import (
     get_baseline,
     import_tdmpc2_checkpoint,
     list_baselines,
+    load_tdmpc2_agent,
     load_tdmpc2_checkpoint,
 )
 from worldmodels.evaluation import evaluate_episode
@@ -149,6 +152,69 @@ class TDMPC2CheckpointTests(unittest.TestCase):
             self.assertEqual(report["output"], str(report_path.resolve()))
             self.assertTrue(output.exists())
 
+    def test_loader_adds_upstream_package_directory_to_import_path(self) -> None:
+        class LoadedAgent:
+            def __init__(self, cfg) -> None:
+                self.cfg = cfg
+                self.loaded = None
+                self.evaluating = False
+
+            def load(self, state) -> None:
+                self.loaded = state
+
+            def eval(self) -> None:
+                self.evaluating = True
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            package_root = root / "tdmpc2"
+            package_root.mkdir()
+            (package_root / "tdmpc2.py").write_text("", encoding="utf-8")
+            config = {
+                "obs": "state",
+                "obs_shape": {"state": [39]},
+                "multitask": False,
+                "compile": True,
+            }
+            payload = {
+                "model_state_dict": {"weight": torch.ones(1)},
+                "config": config,
+                "metadata": {"source_revision": OFFICIAL_TDMPC2_REVISION},
+            }
+            upstream_module = ModuleType("tdmpc2")
+            upstream_module.TDMPC2 = LoadedAgent
+            omegaconf_module = ModuleType("omegaconf")
+            omegaconf_module.OmegaConf = SimpleNamespace(
+                create=lambda values: SimpleNamespace(**values)
+            )
+            with (
+                patch(
+                    "worldmodels.baselines.tdmpc2.subprocess.run",
+                    return_value=SimpleNamespace(
+                        stdout=f"{OFFICIAL_TDMPC2_REVISION}\n"
+                    ),
+                ),
+                patch(
+                    "worldmodels.baselines.tdmpc2.torch.cuda.is_available",
+                    return_value=True,
+                ),
+                patch(
+                    "worldmodels.baselines.tdmpc2.load_tdmpc2_checkpoint",
+                    return_value=payload,
+                ),
+                patch.dict(
+                    sys.modules,
+                    {"tdmpc2": upstream_module, "omegaconf": omegaconf_module},
+                ),
+            ):
+                agent, runtime = load_tdmpc2_agent(root / "baseline.pt", root)
+            self.addCleanup(sys.path.remove, str(package_root))
+            self.assertIn(str(package_root), sys.path)
+            self.assertFalse(agent.cfg.compile)
+            self.assertTrue(agent.evaluating)
+            self.assertEqual(agent.loaded, {"model": payload["model_state_dict"]})
+            self.assertEqual(runtime["upstream_revision"], OFFICIAL_TDMPC2_REVISION)
+
     def test_loader_rejects_worldmodel_checkpoint_format(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "jump.pt"
@@ -211,6 +277,23 @@ class TDMPC2PlannerTests(unittest.TestCase):
         self.assertEqual(result.forward_passes, 2)
         self.assertEqual(result.candidate_evaluations, 0)
         self.assertEqual(agent.calls[0][3], 4)
+
+    def test_flop_measurement_records_backend(self) -> None:
+        class ComputingAgent(FakeTDMPC2Agent):
+            def act(self, obs, t0=False, eval_mode=False, task=None):
+                self.calls.append((obs.clone(), t0, eval_mode, task))
+                weight = torch.arange(6, dtype=torch.float32).reshape(2, 3)
+                return torch.nn.functional.linear(obs, weight).unsqueeze(0)
+
+        planner = TDMPC2Planner(
+            ComputingAgent(), TDMPC2AdapterConfig(measure_flops=True)
+        )
+        result = planner.plan(torch.zeros(3), torch.zeros(3))
+        self.assertIn(
+            planner.last_predictor_flops_backend,
+            {"torch_profiler_with_flops", "flop_counter_mode"},
+        )
+        self.assertGreaterEqual(result.predictor_flops, 0)
 
     def test_invalid_goal_shape_and_action_are_rejected(self) -> None:
         agent = FakeTDMPC2Agent()

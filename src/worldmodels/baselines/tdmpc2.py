@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import hashlib
+import importlib.metadata
+import inspect
 import json
 import math
 import re
@@ -74,6 +76,13 @@ def _sha256_file(path: Path) -> str:
         for chunk in iter(lambda: handle.read(1024 * 1024), b""):
             digest.update(chunk)
     return digest.hexdigest()
+
+
+def _package_version(name: str) -> str:
+    try:
+        return importlib.metadata.version(name)
+    except importlib.metadata.PackageNotFoundError:
+        return "unknown"
 
 
 def _validate_json_config(config: dict[str, Any]) -> None:
@@ -255,12 +264,12 @@ def load_tdmpc2_agent(
     try:
         from omegaconf import OmegaConf
 
-        sys.path.insert(0, str(root))
-        from tdmpc2.tdmpc2 import TDMPC2
+        sys.path.insert(0, str(root / "tdmpc2"))
+        from tdmpc2 import TDMPC2
     except ImportError as error:
         raise ImportError(
             "TD-MPC2 execution requires the pinned upstream checkout and its "
-            "omegaconf/tensordict/torchrl dependencies"
+            "omegaconf/tensordict dependencies"
         ) from error
     cfg = OmegaConf.create(config)
     cfg.compile = False
@@ -274,6 +283,10 @@ def load_tdmpc2_agent(
         "device": "cuda:0",
         "compile_override": False,
         "weights_only_checkpoint_load": True,
+        "python_version": sys.version.split()[0],
+        "torch_version": torch.__version__,
+        "omegaconf_version": _package_version("omegaconf"),
+        "tensordict_version": _package_version("tensordict"),
     }
 
 
@@ -308,6 +321,7 @@ class TDMPC2Planner:
         if getattr(cfg, "multitask", False) and self.config.task is None:
             raise ValueError("multitask TD-MPC2 agents require an explicit task index")
         self.device = torch.device(agent.device)
+        self.last_predictor_flops_backend = "not_measured"
         self.reset()
 
     def reset(self, seed_offset: int = 0) -> None:
@@ -346,6 +360,45 @@ class TDMPC2Planner:
         policy_prior = 2 * cfg.horizon - 1 if cfg.num_pi_trajs > 0 else 0
         return 1 + policy_prior + cfg.iterations * per_iteration
 
+    def _act_with_flops(
+        self,
+        observation: Tensor,
+        *,
+        t0: bool,
+        task: int | None,
+    ) -> tuple[Tensor, int, str]:
+        if "with_flops" in inspect.signature(torch.profiler.profile).parameters:
+            from torch.profiler import ProfilerActivity, profile
+
+            activities = [ProfilerActivity.CPU]
+            if observation.device.type == "cuda":
+                activities.append(ProfilerActivity.CUDA)
+            with profile(
+                activities=activities,
+                record_shapes=True,
+                with_flops=True,
+                with_modules=False,
+            ) as profiler:
+                action = self.agent.act(
+                    observation,
+                    t0=t0,
+                    eval_mode=True,
+                    task=task,
+                )
+            flops = sum(event.flops for event in profiler.key_averages())
+            return action, int(flops), "torch_profiler_with_flops"
+
+        from torch.utils.flop_counter import FlopCounterMode
+
+        with FlopCounterMode(display=False) as counter:
+            action = self.agent.act(
+                observation,
+                t0=t0,
+                eval_mode=True,
+                task=task,
+            )
+        return action, int(counter.get_total_flops()), "flop_counter_mode"
+
     @torch.no_grad()
     def plan(
         self,
@@ -363,16 +416,13 @@ class TDMPC2Planner:
                 torch.cuda.default_generators[self.device.index].manual_seed(seed)
             started = time.perf_counter()
             if self.config.measure_flops:
-                from torch.utils.flop_counter import FlopCounterMode
-
-                with FlopCounterMode(display=False) as counter:
-                    raw_action = self.agent.act(
+                raw_action, predictor_flops, self.last_predictor_flops_backend = (
+                    self._act_with_flops(
                         observation,
                         t0=self._plan_index == 0,
-                        eval_mode=True,
                         task=self.config.task,
                     )
-                predictor_flops = int(counter.get_total_flops())
+                )
             else:
                 raw_action = self.agent.act(
                     observation,
@@ -381,6 +431,7 @@ class TDMPC2Planner:
                     task=self.config.task,
                 )
                 predictor_flops = 0
+                self.last_predictor_flops_backend = "not_measured"
             planning_seconds = time.perf_counter() - started
         self._plan_index += 1
         action = torch.as_tensor(raw_action).detach().cpu()

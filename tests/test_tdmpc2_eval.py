@@ -146,6 +146,14 @@ class TDMPC2EvaluationTests(unittest.TestCase):
         self.assertEqual(
             report["reset_protocol"], "gymnasium_mt1_v3_goal_observable_state_vector"
         )
+        self.assertEqual(
+            report["checkpoint_environment_protocol"],
+            "official_hosted_checkpoints_use_v2_goal_observable_per_pinned_upstream",
+        )
+        self.assertEqual(
+            report["environment_version_match"],
+            "unverified_v2_checkpoint_v3_evaluation",
+        )
         self.assertEqual(env.step_calls, 2)
         self.assertEqual(report["environment_steps_per_action"], 2)
         self.assertEqual(report["results"][0]["total_reward"], 2.0)

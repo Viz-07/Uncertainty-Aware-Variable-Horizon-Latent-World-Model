@@ -347,6 +347,7 @@ def evaluate_tdmpc2_ogbench(
         environment.close()
     report = _baseline_report_fields(agent, provenance, adapter, measure_flops)
     report["baseline_config"] = _planner_config(agent, adapter)
+    report["predictor_flops_backend"] = planner.last_predictor_flops_backend
     report.update(
         {
             "benchmark": "ogbench",
@@ -415,6 +416,7 @@ def evaluate_tdmpc2_metaworld(
         environment.close()
     report = _baseline_report_fields(agent, provenance, adapter, measure_flops)
     report["baseline_config"] = _planner_config(agent, adapter)
+    report["predictor_flops_backend"] = planner.last_predictor_flops_backend
     report.update(
         {
             "benchmark": "metaworld",
@@ -425,6 +427,10 @@ def evaluate_tdmpc2_metaworld(
             "stop_on_success": stop_on_success,
             "environment_steps_per_action": environment.action_repeat,
             "reset_protocol": "gymnasium_mt1_v3_goal_observable_state_vector",
+            "checkpoint_environment_protocol": (
+                "official_hosted_checkpoints_use_v2_goal_observable_per_pinned_upstream"
+            ),
+            "environment_version_match": "unverified_v2_checkpoint_v3_evaluation",
             "summary": summary,
             "confidence_intervals": intervals,
             "results": results,
