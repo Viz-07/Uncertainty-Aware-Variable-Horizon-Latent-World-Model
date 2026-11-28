@@ -29,12 +29,14 @@ from worldmodels.benchmarks.ogbench import (
     OGBenchLatentEnvironment,
     build_ogbench_latent_cache,
     convert_ogbench_npz_to_memmap,
+    download_ogbench_dataset,
     iter_ogbench_dataset_trajectories,
     load_ogbench_memmap_dataset,
     make_env_and_datasets,
     make_ogbench_env,
     ogbench_dataset_trajectories,
     prepare_ogbench_dataset,
+    validate_ogbench_npz,
 )
 from worldmodels.cache import load_trajectory_cache
 
@@ -295,6 +297,29 @@ class BenchmarkDatasetTests(unittest.TestCase):
             source.write_bytes(raw)
             with self.assertRaises(zipfile.BadZipFile):
                 convert_ogbench_npz_to_memmap(source, root / "memmap")
+            with self.assertRaises(zipfile.BadZipFile):
+                validate_ogbench_npz(source)
+
+    def test_download_finalizes_valid_partials_without_network(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            dataset_name = "visual-cube-single-play-v0"
+            for suffix in ("", "-val"):
+                partial = root / f"{dataset_name}{suffix}.npz.partial"
+                with partial.open("wb") as output:
+                    np.savez(
+                        output,
+                        observations=np.zeros((2, 4, 4, 3), dtype=np.uint8),
+                        actions=np.zeros((2, 2), dtype=np.float32),
+                        terminals=np.array([0, 1], dtype=np.float32),
+                    )
+            with patch("urllib.request.urlopen") as urlopen:
+                paths = download_ogbench_dataset(dataset_name, root)
+            urlopen.assert_not_called()
+            for path in paths.values():
+                self.assertTrue(path.is_file())
+                self.assertFalse(path.with_suffix(path.suffix + ".partial").exists())
+                self.assertTrue(validate_ogbench_npz(path)["complete"])
 
     def test_prepare_ogbench_converts_train_and_validation_sources(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

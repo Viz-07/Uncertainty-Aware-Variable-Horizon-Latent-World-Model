@@ -43,48 +43,10 @@ def _write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
     temporary_path.replace(path)
 
 
-def download_ogbench_dataset(
-    dataset_name: str,
-    dataset_dir: str | Path,
-) -> dict[str, Path]:
-    from ogbench.utils import DATASET_URL
-
-    if not dataset_name or Path(dataset_name).name != dataset_name:
-        raise ValueError("dataset-name must be a single OGBench dataset identifier")
-    directory = Path(dataset_dir)
-    directory.mkdir(parents=True, exist_ok=True)
-    paths: dict[str, Path] = {}
-    for split in ("train", "validation"):
-        suffix = "" if split == "train" else "-val"
-        final_path = directory / f"{dataset_name}{suffix}.npz"
-        partial_path = final_path.with_suffix(final_path.suffix + ".partial")
-        if not final_path.is_file():
-            downloaded = partial_path.stat().st_size if partial_path.exists() else 0
-            request = urllib.request.Request(
-                f"{DATASET_URL}/{final_path.name}",
-                headers={"Range": f"bytes={downloaded}-"} if downloaded else {},
-            )
-            with urllib.request.urlopen(request) as response:
-                if downloaded and getattr(response, "status", 200) != 206:
-                    downloaded = 0
-                mode = "ab" if downloaded else "wb"
-                with partial_path.open(mode) as output:
-                    shutil.copyfileobj(response, output, length=8 * 1024 * 1024)
-            partial_path.replace(final_path)
-        paths[split] = final_path
-    return paths
-
-
-def convert_ogbench_npz_to_memmap(
-    source_path: str | Path,
-    output_dir: str | Path,
-) -> dict[str, Any]:
+def _read_ogbench_array_specs(source_path: str | Path) -> dict[str, dict[str, Any]]:
     import numpy as np
 
     source = Path(source_path)
-    directory = Path(output_dir)
-    directory.mkdir(parents=True, exist_ok=True)
-    source_stat = source.stat()
     allowed = {"observations", "actions", "terminals", "qpos", "qvel", "button_states"}
     specs: dict[str, dict[str, Any]] = {}
     with zipfile.ZipFile(source) as archive:
@@ -92,7 +54,6 @@ def convert_ogbench_npz_to_memmap(
             key = member.filename.removesuffix(".npy")
             if key not in allowed or member.is_dir():
                 continue
-            data_offset = 0
             with archive.open(member) as reader:
                 version = np.lib.format.read_magic(reader)
                 if version == (1, 0):
@@ -112,6 +73,79 @@ def convert_ogbench_npz_to_memmap(
     missing = {"observations", "actions", "terminals"} - set(specs)
     if missing:
         raise ValueError(f"OGBench NPZ is missing required arrays: {sorted(missing)}")
+    return specs
+
+
+def validate_ogbench_npz(source_path: str | Path) -> dict[str, Any]:
+    source = Path(source_path)
+    with zipfile.ZipFile(source) as archive:
+        corrupt_member = archive.testzip()
+        if corrupt_member is not None:
+            raise zipfile.BadZipFile(f"CRC validation failed for {corrupt_member}")
+    specs = _read_ogbench_array_specs(source)
+    lengths = {spec["shape"][0] for spec in specs.values() if spec["shape"]}
+    if len(lengths) > 1:
+        raise ValueError("OGBench NPZ arrays must have matching leading dimensions")
+    return {
+        "source": str(source.resolve()),
+        "source_bytes": source.stat().st_size,
+        "arrays": specs,
+        "complete": True,
+    }
+
+
+def download_ogbench_dataset(
+    dataset_name: str,
+    dataset_dir: str | Path,
+) -> dict[str, Path]:
+    if not dataset_name or Path(dataset_name).name != dataset_name:
+        raise ValueError("dataset-name must be a single OGBench dataset identifier")
+    directory = Path(dataset_dir)
+    directory.mkdir(parents=True, exist_ok=True)
+    paths: dict[str, Path] = {}
+    for split in ("train", "validation"):
+        suffix = "" if split == "train" else "-val"
+        final_path = directory / f"{dataset_name}{suffix}.npz"
+        partial_path = final_path.with_suffix(final_path.suffix + ".partial")
+        if not final_path.is_file():
+            if partial_path.is_file():
+                try:
+                    validate_ogbench_npz(partial_path)
+                except (zipfile.BadZipFile, ValueError):
+                    pass
+                else:
+                    partial_path.replace(final_path)
+            if not final_path.is_file():
+                from ogbench.utils import DATASET_URL
+
+                downloaded = partial_path.stat().st_size if partial_path.exists() else 0
+                request = urllib.request.Request(
+                    f"{DATASET_URL}/{final_path.name}",
+                    headers={"Range": f"bytes={downloaded}-"} if downloaded else {},
+                )
+                with urllib.request.urlopen(request) as response:
+                    if downloaded and getattr(response, "status", 200) != 206:
+                        downloaded = 0
+                    mode = "ab" if downloaded else "wb"
+                    with partial_path.open(mode) as output:
+                        shutil.copyfileobj(response, output, length=8 * 1024 * 1024)
+                validate_ogbench_npz(partial_path)
+                partial_path.replace(final_path)
+        paths[split] = final_path
+    return paths
+
+
+def convert_ogbench_npz_to_memmap(
+    source_path: str | Path,
+    output_dir: str | Path,
+) -> dict[str, Any]:
+    import numpy as np
+
+    source = Path(source_path)
+    directory = Path(output_dir)
+    directory.mkdir(parents=True, exist_ok=True)
+    source_stat = source.stat()
+    specs = _read_ogbench_array_specs(source)
     metadata_path = directory / "dataset.json"
     metadata: dict[str, Any] = {
         "source": str(source.resolve()),
