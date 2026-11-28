@@ -1121,6 +1121,11 @@ def run_eval_ogbench_curve(args: argparse.Namespace) -> dict[str, object]:
         raise ValueError("episodes, max-steps, and task-ids must be nonempty")
     if not args.lookaheads or min(args.lookaheads) < 1:
         raise ValueError("lookaheads must contain positive integers")
+    checkpoint_protocol = _validate_sweep_checkpoint(
+        args.checkpoint,
+        "one_step_mpc_5",
+        args.seed,
+    )
     lookaheads = tuple(sorted(set(args.lookaheads)))
     set_seed(args.seed)
     model_config, model, device = _load_evaluation_model(args)
@@ -1174,6 +1179,7 @@ def run_eval_ogbench_curve(args: argparse.Namespace) -> dict[str, object]:
         "checkpoint": str(Path(args.checkpoint).resolve()),
         "encoder_checkpoint": str(Path(args.encoder_checkpoint).resolve()),
         "pooler_checkpoint": str(Path(args.pooler_checkpoint).resolve()),
+        "checkpoint_protocol": checkpoint_protocol,
         "seed": args.seed,
         "lookaheads": list(lookaheads),
         "results": results,

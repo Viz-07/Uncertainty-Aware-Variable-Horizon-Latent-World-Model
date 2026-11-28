@@ -206,7 +206,12 @@ class OGBenchEvaluationTests(unittest.TestCase):
             save_checkpoint(
                 checkpoint,
                 JumpPredictor(config),
-                metadata={"model_config": config.__dict__},
+                metadata={
+                    "seed": 3,
+                    "split": "train",
+                    "model_config": config.__dict__,
+                    "data_config": {"horizons": (1,), "max_horizon": 2},
+                },
             )
             output = root / "curve.json"
             args = argparse.Namespace(
@@ -266,6 +271,8 @@ class OGBenchEvaluationTests(unittest.TestCase):
             ):
                 result = run_eval_ogbench_curve(args)
             self.assertEqual(result["lookaheads"], [5, 20])
+            self.assertEqual(result["checkpoint_protocol"]["training_horizons"], [1])
+            self.assertEqual(result["checkpoint_protocol"]["training_seed"], 3)
             self.assertTrue(result["horizon_collapse_gate"]["passed"])
             self.assertEqual(evaluate.call_count, 2)
             for call, lookahead in zip(evaluate.call_args_list, (5, 20)):
@@ -274,6 +281,19 @@ class OGBenchEvaluationTests(unittest.TestCase):
                 self.assertEqual(overrides["fine_schedule"], (1,) * lookahead)
                 self.assertEqual(overrides["candidates"], 4)
             self.assertTrue(output.is_file())
+
+            save_checkpoint(
+                checkpoint,
+                JumpPredictor(config),
+                metadata={
+                    "seed": 3,
+                    "split": "train",
+                    "model_config": config.__dict__,
+                    "data_config": {"horizons": (1, 2), "max_horizon": 2},
+                },
+            )
+            with self.assertRaisesRegex(ValueError, "trained only at k=1"):
+                run_eval_ogbench_curve(args)
 
 
 class SweepCommandTests(unittest.TestCase):

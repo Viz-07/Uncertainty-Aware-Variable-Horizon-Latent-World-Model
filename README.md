@@ -51,7 +51,7 @@ python -m worldmodels eval-ogbench-curve --help
 python -m worldmodels sweep --help
 ```
 
-Use the `ogbench`, `metaworld`, or `benchmarks` optional dependency group for the corresponding environment. Long extraction jobs should run one at a time with conservative batch sizes and `--resume`.
+Use the `ogbench`, `metaworld`, or `benchmarks` optional dependency group for the corresponding environment. Long extraction jobs should run one at a time with conservative batch sizes and `--resume`. Horizon-collapse curves reject checkpoints whose metadata does not certify train-split, matching-seed, k=1-only training.
 
 ### Leakage-free training and calibration
 
