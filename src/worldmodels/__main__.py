@@ -19,6 +19,7 @@ from .baselines import (
     evaluate_tdmpc2_ogbench,
     import_tdmpc2_checkpoint,
     load_tdmpc2_agent,
+    run_tdmpc2_sweep,
 )
 from .cache import load_cache_manifest
 from .calibration import cluster_bootstrap_ci
@@ -2108,6 +2109,32 @@ def main() -> None:
     eval_tdmpc2_metaworld.add_argument("--bootstrap-confidence", type=float, default=0.95)
     eval_tdmpc2_metaworld.add_argument("--output")
     eval_tdmpc2_metaworld.set_defaults(handler=run_eval_tdmpc2_metaworld)
+
+    sweep_tdmpc2 = subparsers.add_parser(
+        "sweep-tdmpc2",
+        help="run resumable single-task TD-MPC2 task/seed benchmark sweeps",
+    )
+    sweep_tdmpc2.add_argument("--benchmark", choices=("ogbench", "metaworld"), required=True)
+    sweep_tdmpc2.add_argument("--checkpoint-map", required=True)
+    sweep_tdmpc2.add_argument("--upstream-root", required=True)
+    sweep_tdmpc2.add_argument("--env")
+    sweep_tdmpc2.add_argument("--task-ids", type=int, nargs="+", default=[])
+    sweep_tdmpc2.add_argument("--tasks", nargs="+", default=[])
+    sweep_tdmpc2.add_argument(
+        "--goal-conditioning", choices=("none", "concat"), default="concat"
+    )
+    sweep_tdmpc2.add_argument("--seeds", type=int, nargs="+", default=[0])
+    sweep_tdmpc2.add_argument("--episodes", type=int, default=10)
+    sweep_tdmpc2.add_argument("--max-steps", type=int)
+    sweep_tdmpc2.add_argument(
+        "--stop-on-success", action=argparse.BooleanOptionalAction, default=True
+    )
+    sweep_tdmpc2.add_argument("--measure-flops", action="store_true")
+    sweep_tdmpc2.add_argument("--bootstrap-resamples", type=int, default=1000)
+    sweep_tdmpc2.add_argument("--bootstrap-confidence", type=float, default=0.95)
+    sweep_tdmpc2.add_argument("--resume", action="store_true")
+    sweep_tdmpc2.add_argument("--output", required=True)
+    sweep_tdmpc2.set_defaults(handler=run_tdmpc2_sweep)
 
     train_pooler = subparsers.add_parser(
         "train-pooler",

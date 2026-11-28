@@ -147,7 +147,29 @@ python -m worldmodels eval-tdmpc2-metaworld --help
 
 The state-only execution path requires CUDA because the official agent constructs optimizers with `capturable=True`. OGBench uses raw state observations with reset-info goals concatenated along dimension 0. Meta-World V3 uses the full goal-observable state vector and reproduces the official two underlying environment steps per agent action; its CLI timeout defaults to 100 actions. Reports include raw reset/goal SHA-256 identities, episode and task-cluster intervals, and optional total `agent.act()` FLOPs labeled separately from JumpPredictor FLOPs.
 
-This integration is engineering smoke coverage only: no official checkpoint has been trained or evaluated on real CUDA yet. It currently accepts one task per single-task checkpoint, does not implement cross-representation paired reset/goal auditing, and is explicitly ineligible for the paired adaptive-planner FLOP audit. Compute-matched baseline profiles, multi-task checkpoint maps, and resumable five-seed sweeps remain pending.
+This integration is engineering smoke coverage only: no official checkpoint has been trained or evaluated on real CUDA yet. It currently accepts one task per single-task checkpoint and is explicitly ineligible for the paired adaptive-planner FLOP audit. Cross-representation paired reset/goal auditing and compute-matched baseline profiles remain pending.
+
+Use `sweep-tdmpc2` for resumable task/seed runs. Map keys are exact: `ogbench:<env>:task-<id>:seed-<seed>` or `metaworld:<task>:seed-<seed>`. Relative checkpoint paths resolve against the map file.
+
+```json
+{
+  "ogbench:visual-cube-single-play-v0:task-1:seed-0": "checkpoints/cube-task1-seed0.pt",
+  "ogbench:visual-cube-single-play-v0:task-1:seed-1": "checkpoints/cube-task1-seed1.pt"
+}
+```
+
+```bash
+python -m worldmodels sweep-tdmpc2 --benchmark ogbench \
+  --env visual-cube-single-play-v0 --task-ids 1 --seeds 0 1 \
+  --checkpoint-map outputs/tdmpc2-map.json --upstream-root third_party/tdmpc2 \
+  --output outputs/tdmpc2-sweep.json
+python -m worldmodels sweep-tdmpc2 --benchmark ogbench \
+  --env visual-cube-single-play-v0 --task-ids 1 --seeds 0 1 \
+  --checkpoint-map outputs/tdmpc2-map.json --upstream-root third_party/tdmpc2 \
+  --resume --output outputs/tdmpc2-sweep.json
+```
+
+The sweep rejects missing/unknown keys, checkpoint reuse across tasks or seeds, source-revision mismatches, and a declared training seed that differs from its evaluation seed. Every completed run is persisted atomically with checkpoint SHA-256, protocol, runtime provenance, and raw reset/goal identities. Resume requires an identical signature and revalidates persisted evidence instead of trusting a green status. Summaries report per-task seed mean/std and seed-cluster intervals plus pooled task-cluster episode intervals; fewer than two task clusters yields an explicitly unavailable interval. Meta-World defaults to 100 agent actions and retains two environment steps per action.
 
 ### Exact simulator upper bound
 
