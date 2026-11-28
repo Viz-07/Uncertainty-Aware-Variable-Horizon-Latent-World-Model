@@ -64,6 +64,7 @@ class OGBenchEvaluationTests(unittest.TestCase):
             "visual-cube-single-play-v0",
             preset_name="one_step_mpc_5",
             stop_threshold=0.5,
+            wall_budget_per_plan=0.1,
             planner_overrides={
                 "candidates": 4,
                 "iterations": 1,
@@ -98,6 +99,11 @@ class OGBenchEvaluationTests(unittest.TestCase):
         self.assertTrue(
             all(len(item["predictor_flops_by_plan"]) == 1 for item in report["results"])
         )
+        self.assertTrue(
+            all(len(item["planning_seconds_by_plan"]) == 1 for item in report["results"])
+        )
+        self.assertEqual(report["planner_config"]["time_budget_seconds"], 0.1)
+        self.assertEqual(report["wall_budget_per_plan"], 0.1)
         self.assertEqual(report["planner_config"]["stop_threshold"], None)
         self.assertTrue(report["stop_threshold_is_infinite"])
         self.assertFalse(report["uses_stop_threshold"])
@@ -164,6 +170,7 @@ class OGBenchEvaluationTests(unittest.TestCase):
                 uncertainty_penalty=0.0,
                 min_trusted_steps=0,
                 stop_threshold=None,
+                wall_budget_per_plan=0.25,
                 max_reference_states=8,
                 vjepa_model="large",
                 vjepa_repo="facebookresearch/vjepa2",
@@ -186,9 +193,10 @@ class OGBenchEvaluationTests(unittest.TestCase):
                 patch(
                     "worldmodels.benchmarks.ogbench.evaluate_ogbench",
                     return_value=fake_report,
-                ),
+                ) as evaluate,
             ):
                 result = run_eval_ogbench(args)
+            self.assertEqual(evaluate.call_args.kwargs["wall_budget_per_plan"], 0.25)
             self.assertEqual(result["summary"]["success_rate"], 1.0)
             self.assertTrue(output.is_file())
             self.assertEqual(
@@ -341,6 +349,8 @@ class SweepCommandTests(unittest.TestCase):
             bootstrap_confidence=0.9,
             flop_budget_per_plan=None,
             flop_tolerance=0.1,
+            wall_budget_per_plan=None,
+            wall_tolerance=0.1,
             max_reference_states=8,
             vjepa_model="base",
             vjepa_repo="facebookresearch/vjepa2",
@@ -349,6 +359,13 @@ class SweepCommandTests(unittest.TestCase):
             encoder_dtype="float32",
             device="cpu",
         )
+
+    def test_wall_budget_requires_paired_sweep(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            args = self.make_args(Path(directory), "ogbench")
+            args.wall_budget_per_plan = 0.5
+            with self.assertRaisesRegex(ValueError, "requires --paired"):
+                run_sweep(args)
 
     def test_ogbench_five_seed_sweep_checkpoints_and_resumes(self) -> None:
         config = ModelConfig(
@@ -529,7 +546,7 @@ class SweepCommandTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "signature does not match"):
                 run_sweep(args)
 
-    def test_paired_sweep_allocates_budgets_and_audits_identical_episodes(self) -> None:
+    def test_paired_sweep_allocates_budgets_and_audits_wall_clock(self) -> None:
         config = ModelConfig(
             latent_tokens=2,
             latent_dim=4,
@@ -552,6 +569,7 @@ class SweepCommandTests(unittest.TestCase):
             args.stop_threshold = 0.5
             args.paired = True
             args.flop_budget_per_plan = 1_000_000
+            args.wall_budget_per_plan = 1.0
             save_checkpoint(
                 Path(args.checkpoint),
                 JumpPredictor(config),
@@ -588,6 +606,8 @@ class SweepCommandTests(unittest.TestCase):
                             "goal_latent_sha256": "goal",
                             "steps": 1,
                             "planning_calls": 1,
+                            "planning_seconds": 0.8,
+                            "planning_seconds_by_plan": [0.8],
                             "predictor_flops": 900_000,
                             "predictor_flops_by_plan": [900_000],
                         }
@@ -614,6 +634,7 @@ class SweepCommandTests(unittest.TestCase):
                 self.assertTrue(
                     all(
                         call.kwargs["measure_flops"]
+                        and call.kwargs["wall_budget_per_plan"] == 1.0
                         for call in evaluate.call_args_list
                     )
                 )
@@ -629,7 +650,12 @@ class SweepCommandTests(unittest.TestCase):
                 evaluate.assert_not_called()
 
             self.assertTrue(result["compute_match"]["passed"])
-            self.assertFalse(result["compute_match"]["wall_clock_matched"])
+            self.assertTrue(result["compute_match"]["wall_clock_matched"])
+            self.assertEqual(result["signature"]["wall_budget_per_plan"], 1.0)
+            self.assertEqual(
+                result["compute_match"]["checked_wall_plan_pairs"],
+                (len(args.presets) - 1) * args.episodes,
+            )
             self.assertEqual(
                 result["compute_match"]["checked_episode_pairs"],
                 (len(args.presets) - 1) * args.episodes,

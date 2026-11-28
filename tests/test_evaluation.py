@@ -24,6 +24,8 @@ class FakePlanner:
             uncertainty_trace=(0.2,),
             downshifted=True,
             predictor_flops=128,
+            iterations_run=2,
+            deadline_limited=True,
         )
 
 
@@ -50,6 +52,13 @@ class EvaluationTests(unittest.TestCase):
         self.assertEqual(result.downshifts, 1)
         self.assertEqual(result.predictor_flops, 128)
         self.assertEqual(result.predictor_flops_by_plan, (128,))
+        self.assertEqual(result.deadline_limited_plans, 1)
+        self.assertEqual(len(result.planning_seconds_by_plan), 1)
+        self.assertAlmostEqual(
+            result.planning_seconds,
+            sum(result.planning_seconds_by_plan),
+        )
+        self.assertGreaterEqual(result.planning_seconds, 0.0)
         self.assertEqual(result.mean_trusted_steps, 1.0)
 
     def test_failed_terminal_state_does_not_continue_stepping(self) -> None:

@@ -73,6 +73,7 @@ class MetaWorldEvaluationTests(unittest.TestCase):
                 tuple(environments),
                 goal_file,
                 preset_name="one_step_mpc_5",
+                wall_budget_per_plan=0.1,
                 planner_overrides={
                     "candidates": 4,
                     "iterations": 1,
@@ -105,6 +106,8 @@ class MetaWorldEvaluationTests(unittest.TestCase):
         self.assertEqual(environments["push-v3"].seeds, [8])
         self.assertTrue(all(environment.closed for environment in environments.values()))
         self.assertTrue(report["stop_threshold_is_infinite"])
+        self.assertEqual(report["planner_config"]["time_budget_seconds"], 0.1)
+        self.assertEqual(report["wall_budget_per_plan"], 0.1)
         self.assertIsNone(report["planner_config"]["stop_threshold"])
 
     def test_stacked_goal_latents_select_one_goal_per_task_episode(self) -> None:
@@ -210,6 +213,7 @@ class MetaWorldEvaluationTests(unittest.TestCase):
                 uncertainty_penalty=0.0,
                 min_trusted_steps=0,
                 stop_threshold=None,
+                wall_budget_per_plan=0.25,
                 max_reference_states=8,
                 vjepa_model="large",
                 vjepa_repo="facebookresearch/vjepa2",
@@ -232,9 +236,10 @@ class MetaWorldEvaluationTests(unittest.TestCase):
                 patch(
                     "worldmodels.benchmarks.metaworld.evaluate_metaworld",
                     return_value=fake_report,
-                ),
+                ) as evaluate,
             ):
                 result = run_eval_metaworld(args)
+            self.assertEqual(evaluate.call_args.kwargs["wall_budget_per_plan"], 0.25)
             self.assertEqual(result["summary"]["success_rate"], 1.0)
             self.assertTrue(output.is_file())
             report = json.loads(output.read_text())

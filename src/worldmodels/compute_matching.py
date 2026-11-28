@@ -168,16 +168,30 @@ def audit_paired_sweep(
     *,
     flop_budget: int,
     tolerance: float,
+    wall_budget: float | None = None,
+    wall_tolerance: float = 0.1,
 ) -> dict[str, Any]:
     if len(runs) < 2:
         raise ValueError("paired sweeps require at least two completed preset runs")
     if tolerance < 0:
         raise ValueError("FLOP tolerance cannot be negative")
+    if wall_budget is not None and (
+        isinstance(wall_budget, bool)
+        or not math.isfinite(wall_budget)
+        or wall_budget <= 0
+    ):
+        raise ValueError("wall budget must be positive and finite")
+    if wall_tolerance < 0 or not math.isfinite(wall_tolerance):
+        raise ValueError("wall-clock tolerance must be nonnegative and finite")
     errors: list[str] = []
     max_relative_difference = 0.0
     max_budget_ratio = 0.0
     checked_episode_pairs = 0
     checked_plan_pairs = 0
+    checked_wall_plan_pairs = 0
+    max_wall_relative_difference = 0.0
+    max_wall_budget_ratio = 0.0
+    wall_errors: list[str] = []
     seeds = sorted({int(run["seed"]) for run in runs})
     for seed in seeds:
         selected = [run for run in runs if int(run["seed"]) == seed]
@@ -253,18 +267,97 @@ def audit_paired_sweep(
                             f"FLOPs differ by {relative_difference:.3f} between "
                             f"{reference['preset']} and {run['preset']}"
                         )
+                if wall_budget is not None:
+                    wall_traces: dict[str, list[float]] = {}
+                    for item, preset in (
+                        (result, run["preset"]),
+                        (paired, reference["preset"]),
+                    ):
+                        calls = int(item["planning_calls"])
+                        trace = [
+                            float(value)
+                            for value in item.get("planning_seconds_by_plan", ())
+                        ]
+                        if calls < 1 or len(trace) != calls:
+                            wall_errors.append(
+                                f"seed {seed}: {preset} episode {key[1]} has invalid "
+                                "per-plan wall-time evidence"
+                            )
+                            continue
+                        if any(not math.isfinite(value) or value < 0 for value in trace):
+                            wall_errors.append(
+                                f"seed {seed}: {preset} episode {key[1]} has invalid "
+                                "planning durations"
+                            )
+                            continue
+                        if not math.isclose(
+                            sum(trace),
+                            float(item["planning_seconds"]),
+                            rel_tol=1e-6,
+                            abs_tol=1e-9,
+                        ):
+                            wall_errors.append(
+                                f"seed {seed}: {preset} episode {key[1]} has inconsistent "
+                                "aggregate planning time"
+                            )
+                            continue
+                        wall_traces[preset] = trace
+                        for achieved in trace:
+                            budget_ratio = achieved / wall_budget
+                            max_wall_budget_ratio = max(
+                                max_wall_budget_ratio,
+                                budget_ratio,
+                            )
+                            if budget_ratio > 1.0 + wall_tolerance:
+                                wall_errors.append(
+                                    f"seed {seed}: {preset} episode {key[1]} exceeded "
+                                    "its per-plan wall-time budget"
+                                )
+                    if len(wall_traces) == 2:
+                        left = wall_traces[run["preset"]]
+                        right = wall_traces[reference["preset"]]
+                        for plan_index, (left_seconds, right_seconds) in enumerate(
+                            zip(left, right)
+                        ):
+                            checked_wall_plan_pairs += 1
+                            relative_difference = abs(
+                                left_seconds - right_seconds
+                            ) / max(left_seconds, right_seconds, 1e-12)
+                            max_wall_relative_difference = max(
+                                max_wall_relative_difference,
+                                relative_difference,
+                            )
+                            if relative_difference > wall_tolerance:
+                                wall_errors.append(
+                                    f"seed {seed}: episode {key[1]} plan {plan_index} "
+                                    f"wall time differs by {relative_difference:.3f} "
+                                    f"between {reference['preset']} and {run['preset']}"
+                                )
+    errors.extend(wall_errors)
+    wall_clock_matched = (
+        wall_budget is not None
+        and checked_wall_plan_pairs > 0
+        and not errors
+    )
     return {
         "passed": not errors,
         "flop_budget_per_plan": flop_budget,
         "tolerance": tolerance,
         "checked_episode_pairs": checked_episode_pairs,
         "checked_plan_pairs": checked_plan_pairs,
+        "checked_wall_plan_pairs": checked_wall_plan_pairs,
         "max_relative_difference": max_relative_difference,
         "max_budget_ratio": max_budget_ratio,
-        "wall_clock_matched": False,
+        "wall_clock_matched": wall_clock_matched,
+        "wall_budget_per_plan": wall_budget,
+        "wall_tolerance": wall_tolerance,
+        "max_wall_relative_difference": max_wall_relative_difference,
+        "max_wall_budget_ratio": max_wall_budget_ratio,
         "wall_clock_note": (
             "Wall time is unmatched because no deadline-based CEM calibration is applied; "
             "FLOP-counter overhead is included in measured wall time."
+            if wall_budget is None
+            else "Deadline-based per-plan wall budgets applied and paired latencies audited."
         ),
         "errors": errors,
     }

@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import math
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from importlib import import_module
 from pathlib import Path
 from typing import Any
@@ -576,6 +576,7 @@ def evaluate_metaworld(
     measure_flops: bool = False,
     bootstrap_resamples: int = 1000,
     bootstrap_confidence: float = 0.95,
+    wall_budget_per_plan: float | None = None,
 ) -> dict[str, Any]:
     if episodes < 1 or max_steps < 1:
         raise ValueError("episodes and max-steps must be positive")
@@ -618,6 +619,11 @@ def evaluate_metaworld(
             )
 
     planner_config = apply_stop_threshold(preset, stop_threshold)
+    if wall_budget_per_plan is not None:
+        planner_config = replace(
+            planner_config,
+            time_budget_seconds=wall_budget_per_plan,
+        )
     model.to(device)
     manifold_index = (
         fit_manifold_index_from_cache(
@@ -706,6 +712,7 @@ def evaluate_metaworld(
         "stop_on_success": stop_on_success,
         "planner_config": planner_report,
         "stop_threshold_is_infinite": infinite_threshold,
+        "wall_budget_per_plan": wall_budget_per_plan,
         "episodes": episodes,
         "max_steps": max_steps,
         "seed": seed,

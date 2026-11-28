@@ -1,4 +1,5 @@
 import unittest
+from unittest.mock import patch
 
 import torch
 from torch import nn
@@ -51,6 +52,7 @@ class AdaptiveCEMPlannerTests(unittest.TestCase):
         model: ScriptedPredictor,
         threshold: float,
         allow_downshift: bool = True,
+        time_budget_seconds: float | None = None,
     ) -> AdaptiveCEMPlanner:
         config = PlannerConfig(
             candidates=16,
@@ -61,6 +63,7 @@ class AdaptiveCEMPlannerTests(unittest.TestCase):
             execute_steps=2,
             initial_std=0.2,
             allow_downshift=allow_downshift,
+            time_budget_seconds=time_budget_seconds,
         )
         return AdaptiveCEMPlanner(model, action_dim=2, max_horizon=8, config=config)
 
@@ -144,6 +147,63 @@ class AdaptiveCEMPlannerTests(unittest.TestCase):
         self.assertFalse(truncated.downshifted)
         self.assertFalse(full.downshifted)
         self.assertNotAlmostEqual(float(truncated.score), float(full.score), places=6)
+
+    def test_deadline_stops_between_iterations_after_one_complete_pass(self) -> None:
+        planner = self.make_planner(
+            ScriptedPredictor(high_horizon=99, base_uncertainty=0.2),
+            threshold=0.5,
+            time_budget_seconds=0.5,
+        )
+        with patch("worldmodels.planner.time.perf_counter", side_effect=[0.0, 0.2, 0.6]):
+            result = planner.plan(self.z_t, self.goal)
+        self.assertTrue(result.deadline_limited)
+        self.assertEqual(result.iterations_run, 1)
+        self.assertEqual(result.forward_passes, 3)
+        self.assertEqual(result.candidate_evaluations, 48)
+
+    def test_deadline_skips_fine_refinement_after_coarse_pass(self) -> None:
+        planner = self.make_planner(
+            ScriptedPredictor(high_horizon=8, base_uncertainty=0.2),
+            threshold=0.5,
+            time_budget_seconds=0.5,
+        )
+        with patch(
+            "worldmodels.planner.time.perf_counter",
+            side_effect=[0.0, 0.2, 0.6, 0.7],
+        ):
+            result = planner.plan(self.z_t, self.goal)
+        self.assertTrue(result.deadline_limited)
+        self.assertFalse(result.downshifted)
+        self.assertEqual(result.schedule, (8, 4, 2))
+        self.assertEqual(result.iterations_run, 1)
+        self.assertEqual(result.forward_passes, 3)
+
+    def test_deadline_is_shared_by_coarse_and_fine_passes(self) -> None:
+        planner = self.make_planner(
+            ScriptedPredictor(high_horizon=8, base_uncertainty=0.2),
+            threshold=0.5,
+            time_budget_seconds=0.5,
+        )
+        with patch(
+            "worldmodels.planner.time.perf_counter",
+            side_effect=[0.0, 0.2, 0.3, 0.4, 0.45, 0.6, 0.7],
+        ):
+            result = planner.plan(self.z_t, self.goal)
+        self.assertTrue(result.downshifted)
+        self.assertTrue(result.deadline_limited)
+        self.assertEqual(result.schedule, (4, 2, 1))
+        self.assertEqual(result.iterations_run, 3)
+        self.assertEqual(result.forward_passes, 9)
+        self.assertEqual(result.candidate_evaluations, 144)
+
+    def test_invalid_wall_budget_is_rejected(self) -> None:
+        for budget in (0.0, -1.0, float("inf"), float("nan"), True):
+            with self.subTest(budget=budget), self.assertRaises(ValueError):
+                self.make_planner(
+                    ScriptedPredictor(high_horizon=99, base_uncertainty=0.2),
+                    threshold=0.5,
+                    time_budget_seconds=budget,
+                )
 
     def test_planner_can_disable_the_second_planning_pass(self) -> None:
         model = ScriptedPredictor(high_horizon=8, base_uncertainty=0.2)

@@ -89,8 +89,10 @@ class ComputeMatchingTests(unittest.TestCase):
         predictor_flops: int,
         fingerprint: str = "same",
         trace: list[int] | None = None,
+        wall_trace: list[float] | None = None,
     ) -> dict:
         flops_by_plan = [predictor_flops] if trace is None else trace
+        seconds_by_plan = [] if wall_trace is None else wall_trace
         return {
             "preset": preset,
             "seed": 0,
@@ -103,6 +105,8 @@ class ComputeMatchingTests(unittest.TestCase):
                         "initial_latent_sha256": fingerprint,
                         "goal_latent_sha256": "goal",
                         "planning_calls": len(flops_by_plan),
+                        "planning_seconds": sum(seconds_by_plan),
+                        "planning_seconds_by_plan": seconds_by_plan,
                         "predictor_flops": predictor_flops,
                         "predictor_flops_by_plan": flops_by_plan,
                     }
@@ -135,6 +139,26 @@ class ComputeMatchingTests(unittest.TestCase):
         )
         self.assertFalse(exceeded["passed"])
 
+    def test_paired_audit_validates_wall_budget_and_tolerance(self) -> None:
+        runs = [self.make_run("a", 900), self.make_run("b", 900)]
+        for budget in (0.0, -1.0, float("inf"), float("nan"), True):
+            with self.subTest(budget=budget), self.assertRaises(ValueError):
+                audit_paired_sweep(
+                    runs,
+                    flop_budget=1_000,
+                    tolerance=0.1,
+                    wall_budget=budget,
+                )
+        for tolerance in (-0.1, float("inf"), float("nan")):
+            with self.subTest(tolerance=tolerance), self.assertRaises(ValueError):
+                audit_paired_sweep(
+                    runs,
+                    flop_budget=1_000,
+                    tolerance=0.1,
+                    wall_budget=0.5,
+                    wall_tolerance=tolerance,
+                )
+
     def test_paired_audit_checks_each_plan_instead_of_episode_average(self) -> None:
         report = audit_paired_sweep(
             [
@@ -147,6 +171,71 @@ class ComputeMatchingTests(unittest.TestCase):
         self.assertFalse(report["passed"])
         self.assertEqual(report["checked_plan_pairs"], 2)
         self.assertTrue(any("plan 0" in error for error in report["errors"]))
+
+    def test_paired_audit_accepts_matched_wall_budget_and_latencies(self) -> None:
+        report = audit_paired_sweep(
+            [
+                self.make_run(
+                    "a", 1_800, trace=[900, 900], wall_trace=[0.50, 0.52]
+                ),
+                self.make_run(
+                    "b", 1_810, trace=[905, 905], wall_trace=[0.51, 0.50]
+                ),
+            ],
+            flop_budget=1_000,
+            tolerance=0.1,
+            wall_budget=0.6,
+            wall_tolerance=0.1,
+        )
+        self.assertTrue(report["passed"])
+        self.assertTrue(report["wall_clock_matched"])
+        self.assertEqual(report["checked_wall_plan_pairs"], 2)
+
+    def test_paired_audit_rejects_wall_budget_overrun_and_latency_mismatch(self) -> None:
+        exceeded = audit_paired_sweep(
+            [
+                self.make_run("a", 900, wall_trace=[0.70]),
+                self.make_run("b", 900, wall_trace=[0.70]),
+            ],
+            flop_budget=1_000,
+            tolerance=0.1,
+            wall_budget=0.6,
+            wall_tolerance=0.1,
+        )
+        self.assertFalse(exceeded["passed"])
+        self.assertFalse(exceeded["wall_clock_matched"])
+        mismatch = audit_paired_sweep(
+            [
+                self.make_run("a", 900, wall_trace=[0.50]),
+                self.make_run("b", 900, wall_trace=[0.55]),
+            ],
+            flop_budget=1_000,
+            tolerance=0.1,
+            wall_budget=0.6,
+            wall_tolerance=0.05,
+        )
+        self.assertFalse(mismatch["passed"])
+        self.assertTrue(any("wall time differs" in error for error in mismatch["errors"]))
+
+    def test_paired_audit_rejects_missing_or_inconsistent_wall_trace(self) -> None:
+        missing = audit_paired_sweep(
+            [self.make_run("a", 900), self.make_run("b", 900, wall_trace=[0.5])],
+            flop_budget=1_000,
+            tolerance=0.1,
+            wall_budget=0.6,
+        )
+        self.assertFalse(missing["passed"])
+        self.assertTrue(any("wall-time evidence" in error for error in missing["errors"]))
+        inconsistent = self.make_run("a", 900, wall_trace=[0.5])
+        inconsistent["report"]["results"][0]["planning_seconds"] = 0.4
+        report = audit_paired_sweep(
+            [inconsistent, self.make_run("b", 900, wall_trace=[0.5])],
+            flop_budget=1_000,
+            tolerance=0.1,
+            wall_budget=0.6,
+        )
+        self.assertFalse(report["passed"])
+        self.assertTrue(any("inconsistent aggregate" in error for error in report["errors"]))
 
     def test_paired_audit_rejects_different_initial_states(self) -> None:
         report = audit_paired_sweep(

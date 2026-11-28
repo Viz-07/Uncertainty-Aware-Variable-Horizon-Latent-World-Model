@@ -48,6 +48,7 @@ class PlannerConfig:
     initial_std: float = 0.5
     min_std: float = 0.02
     allow_downshift: bool = True
+    time_budget_seconds: float | None = None
 
 
 @dataclass(frozen=True)

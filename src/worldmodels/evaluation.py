@@ -34,6 +34,8 @@ class EpisodeResult:
     candidate_evaluations: int = 0
     predictor_flops: int = 0
     predictor_flops_by_plan: tuple[int, ...] = ()
+    planning_seconds_by_plan: tuple[float, ...] = ()
+    deadline_limited_plans: int = 0
 
 
 StepFunction = Callable[[Tensor], StepResult]
@@ -59,6 +61,8 @@ def evaluate_episode(
     candidate_evaluations = 0
     predictor_flops = 0
     predictor_flops_by_plan: list[int] = []
+    planning_seconds_by_plan: list[float] = []
+    deadline_limited_plans = 0
     trusted_steps: list[int] = []
     success = False
     finished = False
@@ -66,8 +70,11 @@ def evaluate_episode(
     while steps < max_steps:
         started = time.perf_counter()
         plan = planner.plan(current_latent, goal_latent, generator=generator)
-        planning_seconds += time.perf_counter() - started
+        elapsed = time.perf_counter() - started
+        planning_seconds += elapsed
         planning_calls += 1
+        planning_seconds_by_plan.append(elapsed)
+        deadline_limited_plans += int(plan.deadline_limited)
         downshifts += int(plan.downshifted)
         forward_passes += plan.forward_passes
         candidate_evaluations += plan.candidate_evaluations
@@ -99,6 +106,8 @@ def evaluate_episode(
         candidate_evaluations=candidate_evaluations,
         predictor_flops=predictor_flops,
         predictor_flops_by_plan=tuple(predictor_flops_by_plan),
+        planning_seconds_by_plan=tuple(planning_seconds_by_plan),
+        deadline_limited_plans=deadline_limited_plans,
     )
 
 

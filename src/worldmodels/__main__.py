@@ -1064,6 +1064,15 @@ def _evaluation_planner_overrides(args: argparse.Namespace) -> dict[str, object]
     }
 
 
+def _evaluation_wall_budget(args: argparse.Namespace) -> float | None:
+    budget = getattr(args, "wall_budget_per_plan", None)
+    if budget is not None and (
+        isinstance(budget, bool) or not math.isfinite(budget) or budget <= 0
+    ):
+        raise ValueError("wall-budget-per-plan must be positive and finite")
+    return budget
+
+
 def _evaluation_bootstrap_options(args: argparse.Namespace) -> dict[str, object]:
     return {
         "bootstrap_resamples": getattr(args, "bootstrap_resamples", 1000),
@@ -1107,6 +1116,7 @@ def run_eval_ogbench(args: argparse.Namespace) -> dict[str, object]:
 
     if args.episodes < 1 or args.max_steps < 1 or not args.task_ids:
         raise ValueError("episodes, max-steps, and task-ids must be nonempty")
+    wall_budget = _evaluation_wall_budget(args)
     set_seed(args.seed)
     model_config, model, device = _load_evaluation_model(args)
     encoder = _load_evaluation_encoder(args, model_config, device)
@@ -1118,6 +1128,7 @@ def run_eval_ogbench(args: argparse.Namespace) -> dict[str, object]:
         preset_name=args.preset,
         planner_overrides=_evaluation_planner_overrides(args),
         stop_threshold=args.stop_threshold,
+        wall_budget_per_plan=wall_budget,
         episodes=args.episodes,
         max_steps=args.max_steps,
         seed=args.seed,
@@ -1143,6 +1154,7 @@ def run_eval_ogbench_curve(args: argparse.Namespace) -> dict[str, object]:
         raise ValueError("episodes, max-steps, and task-ids must be nonempty")
     if not args.lookaheads or min(args.lookaheads) < 1:
         raise ValueError("lookaheads must contain positive integers")
+    wall_budget = _evaluation_wall_budget(args)
     checkpoint_protocol = _validate_sweep_checkpoint(
         args.checkpoint,
         "one_step_mpc_5",
@@ -1170,6 +1182,7 @@ def run_eval_ogbench_curve(args: argparse.Namespace) -> dict[str, object]:
             reference_cache=args.reference_cache,
             preset_name="one_step_mpc_5",
             planner_overrides=overrides,
+            wall_budget_per_plan=wall_budget,
             episodes=args.episodes,
             max_steps=args.max_steps,
             seed=args.seed,
@@ -1205,6 +1218,7 @@ def run_eval_ogbench_curve(args: argparse.Namespace) -> dict[str, object]:
         "checkpoint_protocol": checkpoint_protocol,
         "seed": args.seed,
         "lookaheads": list(lookaheads),
+        "wall_budget_per_plan": wall_budget,
         "results": results,
         "horizon_collapse_gate": {
             "lookahead_5_success": short_success,
@@ -1230,6 +1244,7 @@ def run_eval_metaworld(args: argparse.Namespace) -> dict[str, object]:
         raise ValueError("episodes, max-steps, and tasks must be nonempty")
     if not Path(args.goal_latents).is_file():
         raise ValueError("goal-latents must point to an existing file")
+    wall_budget = _evaluation_wall_budget(args)
     set_seed(args.seed)
     model_config, model, device = _load_evaluation_model(args)
     encoder = _load_evaluation_encoder(args, model_config, device)
@@ -1242,6 +1257,7 @@ def run_eval_metaworld(args: argparse.Namespace) -> dict[str, object]:
         preset_name=args.preset,
         planner_overrides=_evaluation_planner_overrides(args),
         stop_threshold=args.stop_threshold,
+        wall_budget_per_plan=wall_budget,
         episodes=args.episodes,
         max_steps=args.max_steps,
         seed=args.seed,
@@ -1628,10 +1644,16 @@ def run_sweep(args: argparse.Namespace) -> dict[str, object]:
     if not presets or not seeds:
         raise ValueError("presets and seeds cannot be empty")
     paired = bool(getattr(args, "paired", False))
+    wall_budget = _evaluation_wall_budget(args)
+    wall_tolerance = getattr(args, "wall_tolerance", 0.1)
     flop_budget = getattr(args, "flop_budget_per_plan", None)
     flop_tolerance = getattr(args, "flop_tolerance", 0.1)
     bootstrap_resamples = getattr(args, "bootstrap_resamples", 1000)
     bootstrap_confidence = getattr(args, "bootstrap_confidence", 0.95)
+    if wall_tolerance < 0 or not math.isfinite(wall_tolerance):
+        raise ValueError("wall-tolerance must be nonnegative and finite")
+    if wall_budget is not None and not paired:
+        raise ValueError("wall-budget-per-plan requires --paired")
     if (
         isinstance(bootstrap_resamples, bool)
         or not isinstance(bootstrap_resamples, int)
@@ -1705,6 +1727,8 @@ def run_sweep(args: argparse.Namespace) -> dict[str, object]:
         "stop_threshold": args.stop_threshold,
         "measure_flops": args.measure_flops,
         "paired": paired,
+        "wall_budget_per_plan": wall_budget,
+        "wall_tolerance": wall_tolerance,
         "flop_budget_per_plan": flop_budget,
         "flop_tolerance": flop_tolerance,
         "bootstrap_resamples": bootstrap_resamples,
@@ -1805,6 +1829,7 @@ def run_sweep(args: argparse.Namespace) -> dict[str, object]:
                         preset_name=preset,
                         planner_overrides=planner_overrides,
                         stop_threshold=args.stop_threshold,
+                        wall_budget_per_plan=wall_budget,
                         episodes=args.episodes,
                         max_steps=args.max_steps,
                         seed=seed,
@@ -1824,6 +1849,7 @@ def run_sweep(args: argparse.Namespace) -> dict[str, object]:
                         preset_name=preset,
                         planner_overrides=planner_overrides,
                         stop_threshold=args.stop_threshold,
+                        wall_budget_per_plan=wall_budget,
                         episodes=args.episodes,
                         max_steps=args.max_steps,
                         seed=seed,
@@ -1907,11 +1933,13 @@ def run_sweep(args: argparse.Namespace) -> dict[str, object]:
             runs,
             flop_budget=flop_budget,
             tolerance=flop_tolerance,
+            wall_budget=wall_budget,
+            wall_tolerance=wall_tolerance,
         )
     _write_json_report(report, args.output)
     if paired and not report["compute_match"]["passed"]:
         raise ValueError(
-            "paired FLOP audit failed: "
+            "paired compute audit failed: "
             + "; ".join(report["compute_match"]["errors"][:5])
         )
     return report
@@ -2139,6 +2167,7 @@ def main() -> None:
     eval_ogbench_curve.add_argument("--pooler-layers", type=int, default=2)
     eval_ogbench_curve.add_argument("--encoder-dtype", default="float32")
     eval_ogbench_curve.add_argument("--seed", type=int, default=0)
+    eval_ogbench_curve.add_argument("--wall-budget-per-plan", type=float)
     eval_ogbench_curve.add_argument("--bootstrap-resamples", type=int, default=1000)
     eval_ogbench_curve.add_argument("--bootstrap-confidence", type=float, default=0.95)
     eval_ogbench_curve.add_argument("--device", default="auto")
@@ -2220,6 +2249,7 @@ def main() -> None:
     eval_ogbench.add_argument("--pooler-layers", type=int, default=2)
     eval_ogbench.add_argument("--encoder-dtype", default="float32")
     eval_ogbench.add_argument("--seed", type=int, default=0)
+    eval_ogbench.add_argument("--wall-budget-per-plan", type=float)
     eval_ogbench.add_argument("--bootstrap-resamples", type=int, default=1000)
     eval_ogbench.add_argument("--bootstrap-confidence", type=float, default=0.95)
     eval_ogbench.add_argument("--device", default="auto")
@@ -2257,6 +2287,7 @@ def main() -> None:
     eval_metaworld.add_argument("--pooler-layers", type=int, default=2)
     eval_metaworld.add_argument("--encoder-dtype", default="float32")
     eval_metaworld.add_argument("--seed", type=int, default=0)
+    eval_metaworld.add_argument("--wall-budget-per-plan", type=float)
     eval_metaworld.add_argument("--bootstrap-resamples", type=int, default=1000)
     eval_metaworld.add_argument("--bootstrap-confidence", type=float, default=0.95)
     eval_metaworld.add_argument("--device", default="auto")
@@ -2329,6 +2360,17 @@ def main() -> None:
         type=float,
         default=0.1,
         help="allowed relative paired predictor-FLOP difference (default: 0.1)",
+    )
+    sweep.add_argument(
+        "--wall-budget-per-plan",
+        type=float,
+        help="soft per-plan wall-time deadline; requires --paired",
+    )
+    sweep.add_argument(
+        "--wall-tolerance",
+        type=float,
+        default=0.1,
+        help="allowed paired latency difference and deadline overrun (default: 0.1)",
     )
     sweep.add_argument("--max-reference-states", type=int, default=10_000)
     sweep.add_argument("--vjepa-model", default="large")

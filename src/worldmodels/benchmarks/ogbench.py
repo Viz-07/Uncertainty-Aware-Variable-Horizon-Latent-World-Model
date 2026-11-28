@@ -6,7 +6,7 @@ import shutil
 import urllib.request
 import zipfile
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Any
 
@@ -434,6 +434,7 @@ def evaluate_ogbench(
     measure_flops: bool = False,
     bootstrap_resamples: int = 1000,
     bootstrap_confidence: float = 0.95,
+    wall_budget_per_plan: float | None = None,
 ) -> dict[str, Any]:
     if episodes < 1 or max_steps < 1:
         raise ValueError("episodes and max-steps must be positive")
@@ -443,6 +444,11 @@ def evaluate_ogbench(
     if preset.use_manifold and reference_cache is None:
         raise ValueError("this preset requires a reference cache for manifold drift")
     planner_config = apply_stop_threshold(preset, stop_threshold)
+    if wall_budget_per_plan is not None:
+        planner_config = replace(
+            planner_config,
+            time_budget_seconds=wall_budget_per_plan,
+        )
     model.to(device)
     manifold_index = (
         fit_manifold_index_from_cache(
@@ -512,6 +518,7 @@ def evaluate_ogbench(
         and stop_threshold is not None,
         "planner_config": planner_report,
         "stop_threshold_is_infinite": infinite_threshold,
+        "wall_budget_per_plan": wall_budget_per_plan,
         "episodes": episodes,
         "max_steps": max_steps,
         "seed": seed,

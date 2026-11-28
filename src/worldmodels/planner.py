@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import time
 from dataclasses import dataclass
 
 import torch
@@ -23,6 +24,8 @@ class PlanResult:
     forward_passes: int = 0
     candidate_evaluations: int = 0
     predictor_flops: int = 0
+    iterations_run: int = 0
+    deadline_limited: bool = False
 
 
 class AdaptiveCEMPlanner:
@@ -57,6 +60,11 @@ class AdaptiveCEMPlanner:
             raise ValueError("execute_steps must be positive")
         if self.config.stop_threshold < 0:
             raise ValueError("stop_threshold cannot be negative")
+        budget = self.config.time_budget_seconds
+        if budget is not None and (
+            isinstance(budget, bool) or not 0.0 < budget < float("inf")
+        ):
+            raise ValueError("time_budget_seconds must be positive and finite")
         self.device = next(model.parameters()).device
 
     def _distance(self, prediction: Tensor, goal: Tensor) -> Tensor:
@@ -124,6 +132,7 @@ class AdaptiveCEMPlanner:
         goal_z: Tensor,
         schedule: tuple[int, ...],
         generator: torch.Generator,
+        deadline: float | None,
     ) -> tuple[PlanResult, bool]:
         macro_steps = len(schedule)
         mean = torch.zeros(
@@ -135,8 +144,18 @@ class AdaptiveCEMPlanner:
         std = torch.full_like(mean, self.config.initial_std)
         best_result: PlanResult | None = None
         total_predictor_flops = 0
+        iterations_run = 0
+        deadline_limited = False
 
         for _ in range(self.config.iterations):
+            if (
+                deadline is not None
+                and best_result is not None
+                and time.perf_counter() >= deadline
+            ):
+                deadline_limited = True
+                break
+            iterations_run += 1
             samples = mean.unsqueeze(0) + std.unsqueeze(0) * torch.randn(
                 self.config.candidates,
                 macro_steps,
@@ -190,14 +209,18 @@ class AdaptiveCEMPlanner:
                 ),
                 downshifted=False,
             )
+            if deadline is not None and time.perf_counter() >= deadline:
+                deadline_limited = True
 
         if best_result is None:
             raise RuntimeError("CEM requires at least one iteration")
-        best_result.forward_passes = self.config.iterations * macro_steps
+        best_result.forward_passes = iterations_run * macro_steps
         best_result.candidate_evaluations = (
-            self.config.candidates * self.config.iterations * macro_steps
+            self.config.candidates * iterations_run * macro_steps
         )
         best_result.predictor_flops = total_predictor_flops
+        best_result.iterations_run = iterations_run
+        best_result.deadline_limited = deadline_limited
         should_downshift = best_result.trusted_steps < self.config.min_trusted_steps
         return best_result, should_downshift
 
@@ -215,14 +238,23 @@ class AdaptiveCEMPlanner:
 
         was_training = self.model.training
         self.model.eval()
+        deadline = (
+            None
+            if self.config.time_budget_seconds is None
+            else time.perf_counter() + self.config.time_budget_seconds
+        )
         try:
             coarse_result, should_downshift = self._run_schedule(
                 z_t,
                 goal_z,
                 self.config.coarse_schedule,
                 generator,
+                deadline,
             )
             if not should_downshift or not self.config.allow_downshift:
+                return coarse_result
+            if deadline is not None and time.perf_counter() >= deadline:
+                coarse_result.deadline_limited = True
                 return coarse_result
 
             fine_result, _ = self._run_schedule(
@@ -230,12 +262,17 @@ class AdaptiveCEMPlanner:
                 goal_z,
                 self.config.fine_schedule,
                 generator,
+                deadline,
             )
             fine_result.downshifted = True
             fine_result.actions = fine_result.actions[: self.config.execute_steps]
             fine_result.forward_passes += coarse_result.forward_passes
             fine_result.candidate_evaluations += coarse_result.candidate_evaluations
             fine_result.predictor_flops += coarse_result.predictor_flops
+            fine_result.iterations_run += coarse_result.iterations_run
+            fine_result.deadline_limited = (
+                fine_result.deadline_limited or coarse_result.deadline_limited
+            )
             return fine_result
         finally:
             self.model.train(was_training)
