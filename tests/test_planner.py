@@ -4,6 +4,7 @@ import torch
 from torch import nn
 
 from worldmodels.config import PlannerConfig
+from worldmodels.experiments import apply_stop_threshold, get_preset
 from worldmodels.model import Prediction
 from worldmodels.planner import AdaptiveCEMPlanner
 
@@ -36,7 +37,7 @@ class ScriptedPredictor(nn.Module):
         )
 
     def uncertainty(self, prediction: Prediction, manifold_index=None) -> torch.Tensor:
-        high = self.last_horizon >= self.high_horizon
+        high = self.last_horizon == self.high_horizon
         return torch.where(high, 2.0, self.base_uncertainty)
 
 
@@ -104,6 +105,45 @@ class AdaptiveCEMPlannerTests(unittest.TestCase):
             coarse.predictor_flops // coarse.forward_passes,
         )
         self.assertEqual(fine.predictor_flops, coarse.predictor_flops * 2)
+
+    def test_no_downshift_retains_truncation_while_no_refinement_scores_full_rollout(
+        self,
+    ) -> None:
+        results = {}
+        for name in ("adaptive_no_downshift", "adaptive_no_refinement"):
+            preset = get_preset(
+                name,
+                planner_overrides={
+                    "candidates": 16,
+                    "iterations": 2,
+                    "elites": 4,
+                    "execute_steps": 2,
+                    "initial_std": 0.2,
+                },
+            )
+            planner = AdaptiveCEMPlanner(
+                ScriptedPredictor(high_horizon=2, base_uncertainty=0.2),
+                action_dim=2,
+                max_horizon=8,
+                config=apply_stop_threshold(preset, 0.5),
+            )
+            results[name] = planner.plan(
+                self.z_t,
+                self.goal,
+                generator=torch.Generator().manual_seed(7),
+            )
+        truncated = results["adaptive_no_downshift"]
+        full = results["adaptive_no_refinement"]
+        self.assertEqual(truncated.schedule, (8, 4, 2))
+        self.assertEqual(full.schedule, (8, 4, 2))
+        self.assertEqual(truncated.trusted_steps, 2)
+        self.assertEqual(truncated.trusted_control_steps, 12)
+        self.assertEqual(full.trusted_steps, 3)
+        self.assertEqual(full.trusted_control_steps, 14)
+        self.assertEqual(truncated.forward_passes, full.forward_passes)
+        self.assertFalse(truncated.downshifted)
+        self.assertFalse(full.downshifted)
+        self.assertNotAlmostEqual(float(truncated.score), float(full.score), places=6)
 
     def test_planner_can_disable_the_second_planning_pass(self) -> None:
         model = ScriptedPredictor(high_horizon=8, base_uncertainty=0.2)

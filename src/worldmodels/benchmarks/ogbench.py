@@ -6,7 +6,7 @@ import shutil
 import urllib.request
 import zipfile
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from dataclasses import asdict, replace
+from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
@@ -17,7 +17,7 @@ from ..cache import CacheManifest
 from ..compute_matching import latent_fingerprint
 from ..data import Trajectory
 from ..evaluation import evaluate_episode, summarize_episodes
-from ..experiments import get_preset
+from ..experiments import apply_stop_threshold, get_preset
 from ..model import JumpPredictor
 from ..planner import AdaptiveCEMPlanner
 from ..uncertainty import fit_manifold_index_from_cache
@@ -28,6 +28,8 @@ from .common import (
     rgb_batch_encoder,
     rgb_observation_encoder,
 )
+
+OGBENCH_DATASET_URL = "https://rail.eecs.berkeley.edu/datasets/ogbench"
 
 
 def make_ogbench_env(env_name: str, **kwargs: Any) -> Any:
@@ -117,11 +119,9 @@ def download_ogbench_dataset(
                 else:
                     partial_path.replace(final_path)
             if not final_path.is_file():
-                from ogbench.utils import DATASET_URL
-
                 downloaded = partial_path.stat().st_size if partial_path.exists() else 0
                 request = urllib.request.Request(
-                    f"{DATASET_URL}/{final_path.name}",
+                    f"{OGBENCH_DATASET_URL}/{final_path.name}",
                     headers={"Range": f"bytes={downloaded}-"} if downloaded else {},
                 )
                 with urllib.request.urlopen(request) as response:
@@ -436,9 +436,7 @@ def evaluate_ogbench(
     preset = get_preset(preset_name, planner_overrides=planner_overrides)
     if preset.use_manifold and reference_cache is None:
         raise ValueError("this preset requires a reference cache for manifold drift")
-    planner_config = preset.planner
-    if stop_threshold is not None:
-        planner_config = replace(planner_config, stop_threshold=stop_threshold)
+    planner_config = apply_stop_threshold(preset, stop_threshold)
     model.to(device)
     manifold_index = (
         fit_manifold_index_from_cache(
@@ -500,6 +498,9 @@ def evaluate_ogbench(
         "env_name": env_name,
         "preset": preset_name,
         "use_manifold": preset.use_manifold,
+        "uses_stop_threshold": preset.uses_stop_threshold,
+        "stop_threshold_applied": preset.uses_stop_threshold
+        and stop_threshold is not None,
         "planner_config": planner_report,
         "stop_threshold_is_infinite": infinite_threshold,
         "episodes": episodes,

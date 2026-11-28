@@ -25,6 +25,8 @@ This matrix separates implemented mechanisms from established findings. A claim 
 - Prediction uses standard beta-weighted Gaussian NLL with beta = 0.5, variance warmup, and bounded log variance.
 - The deterministic ablation uses MSE with zero model uncertainty; the multi-head ensemble combines member means and aleatoric/epistemic variance and trains every member with beta-NLL.
 - Fixed-horizon controls cover k in {1, 2, 4, 8, 16}; the no-downshift control bypasses refinement instead of rerunning an identical schedule.
+- `adaptive_no_downshift` retains cumulative-uncertainty trusted-prefix truncation and uncertainty scoring on the coarse schedule but disables the fine schedule. `adaptive_no_refinement` removes trusted-prefix truncation and the second schedule while retaining the uncertainty penalty on the full coarse rollout.
+- Global stop thresholds apply only to threshold-enabled presets; deterministic, no-uncertainty, no-refinement, fixed-horizon, and one-step controls cannot be silently re-enabled by a CLI threshold.
 - Version-2 caches store deterministic trajectory IDs, train/calibration/test labels, cluster IDs, and compact cloned tensor storage.
 - Thresholds are fitted on calibration only; test diagnostics and planning use fixed thresholds.
 - Calibration reports include Gaussian NLL, reliability bins, ECE, interval coverage, and whole-cluster bootstrap confidence intervals.

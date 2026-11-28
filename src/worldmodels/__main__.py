@@ -1483,7 +1483,7 @@ def run_sweep(args: argparse.Namespace) -> dict[str, object]:
         raise ValueError("tasks cannot be empty for Meta-World")
     if args.benchmark == "metaworld" and not Path(args.goal_latents).is_file():
         raise ValueError("goal-latents must point to an existing file")
-    from .experiments import get_preset, list_presets
+    from .experiments import apply_stop_threshold, get_preset, list_presets
 
     unknown_presets = set(presets) - set(list_presets())
     if unknown_presets:
@@ -1577,15 +1577,14 @@ def run_sweep(args: argparse.Namespace) -> dict[str, object]:
                     calibrate_predictor_flops,
                 )
 
-                requested_planner = get_preset(
+                requested_preset = get_preset(
                     preset,
                     planner_overrides=planner_overrides,
-                ).planner
-                if args.stop_threshold is not None:
-                    requested_planner = replace(
-                        requested_planner,
-                        stop_threshold=args.stop_threshold,
-                    )
+                )
+                requested_planner = apply_stop_threshold(
+                    requested_preset,
+                    args.stop_threshold,
+                )
                 flop_cost = calibrate_predictor_flops(model, model_config, device)
                 allocation = allocate_planner_budget(
                     requested_planner,
@@ -1601,6 +1600,9 @@ def run_sweep(args: argparse.Namespace) -> dict[str, object]:
                 allocation_report = {
                     **asdict(flop_cost),
                     **asdict(allocation),
+                    "uses_stop_threshold": requested_preset.uses_stop_threshold,
+                    "stop_threshold_applied": requested_preset.uses_stop_threshold
+                    and args.stop_threshold is not None,
                     "config": {
                         **asdict(allocation.config),
                         "stop_threshold": (

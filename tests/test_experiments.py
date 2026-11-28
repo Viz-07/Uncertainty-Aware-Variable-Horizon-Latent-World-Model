@@ -1,6 +1,7 @@
+import math
 import unittest
 
-from worldmodels.experiments import get_preset, list_presets
+from worldmodels.experiments import apply_stop_threshold, get_preset, list_presets
 
 
 class ExperimentPresetTests(unittest.TestCase):
@@ -36,7 +37,14 @@ class ExperimentPresetTests(unittest.TestCase):
         self.assertFalse(no_manifold.use_manifold)
         self.assertFalse(no_downshift.planner.allow_downshift)
         self.assertEqual(no_downshift.planner.fine_schedule, (4, 2, 1))
+        self.assertTrue(math.isfinite(no_downshift.planner.stop_threshold))
+        self.assertGreater(no_downshift.planner.uncertainty_penalty, 0.0)
         self.assertEqual(no_refinement.planner.min_trusted_steps, 0)
+        self.assertEqual(no_refinement.planner.stop_threshold, float("inf"))
+        self.assertEqual(
+            no_refinement.planner.uncertainty_penalty,
+            get_preset("adaptive_dual").planner.uncertainty_penalty,
+        )
         for preset in (
             no_uncertainty,
             no_manifold,
@@ -54,6 +62,32 @@ class ExperimentPresetTests(unittest.TestCase):
             self.assertEqual(fixed.planner.stop_threshold, float("inf"))
             self.assertEqual(fixed.planner.min_trusted_steps, 0)
             self.assertFalse(fixed.requires_separate_checkpoint)
+
+    def test_global_threshold_only_applies_to_threshold_using_presets(self) -> None:
+        for name in (
+            "adaptive_dual",
+            "adaptive_aleatoric",
+            "adaptive_ensemble",
+            "adaptive_no_inverse",
+            "adaptive_no_cosine",
+            "adaptive_no_manifold",
+            "adaptive_no_downshift",
+        ):
+            preset = get_preset(name)
+            self.assertEqual(apply_stop_threshold(preset, 0.25).stop_threshold, 0.25)
+        for name in (
+            "adaptive_deterministic",
+            "adaptive_no_uncertainty",
+            "adaptive_no_refinement",
+            "fixed_jump_8",
+            "one_step_mpc_5",
+            "one_step_mpc_30",
+        ):
+            preset = get_preset(name)
+            self.assertEqual(
+                apply_stop_threshold(preset, 0.25).stop_threshold,
+                float("inf"),
+            )
 
     def test_overrides_and_preset_listing(self) -> None:
         preset = get_preset(

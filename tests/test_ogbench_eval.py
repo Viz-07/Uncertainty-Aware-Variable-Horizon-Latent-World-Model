@@ -63,6 +63,7 @@ class OGBenchEvaluationTests(unittest.TestCase):
             TinyLatentEncoder(),
             "visual-cube-single-play-v0",
             preset_name="one_step_mpc_5",
+            stop_threshold=0.5,
             planner_overrides={
                 "candidates": 4,
                 "iterations": 1,
@@ -92,6 +93,8 @@ class OGBenchEvaluationTests(unittest.TestCase):
         )
         self.assertEqual(report["planner_config"]["stop_threshold"], None)
         self.assertTrue(report["stop_threshold_is_infinite"])
+        self.assertFalse(report["uses_stop_threshold"])
+        self.assertFalse(report["stop_threshold_applied"])
 
     def test_manifold_preset_requires_reference_cache(self) -> None:
         config = ModelConfig(
@@ -480,7 +483,13 @@ class SweepCommandTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             args = self.make_args(Path(directory), "ogbench")
             args.seeds = [0]
-            args.presets = ["adaptive_dual", "adaptive_no_downshift", "fixed_jump_1"]
+            args.presets = [
+                "adaptive_dual",
+                "adaptive_no_downshift",
+                "adaptive_no_refinement",
+                "fixed_jump_1",
+            ]
+            args.stop_threshold = 0.5
             args.paired = True
             args.flop_budget_per_plan = 1_000_000
             save_checkpoint(
@@ -541,7 +550,7 @@ class SweepCommandTests(unittest.TestCase):
                 ) as evaluate,
             ):
                 result = run_sweep(args)
-                self.assertEqual(evaluate.call_count, 3)
+                self.assertEqual(evaluate.call_count, 4)
                 self.assertTrue(
                     all(
                         call.kwargs["measure_flops"]
@@ -569,6 +578,17 @@ class SweepCommandTests(unittest.TestCase):
             self.assertTrue(
                 all(run["compute_allocation"] is not None for run in result["runs"])
             )
+            allocations = {
+                run["preset"]: run["compute_allocation"] for run in result["runs"]
+            }
+            self.assertTrue(allocations["adaptive_dual"]["stop_threshold_applied"])
+            self.assertTrue(allocations["adaptive_no_downshift"]["stop_threshold_applied"])
+            self.assertFalse(allocations["adaptive_no_refinement"]["uses_stop_threshold"])
+            self.assertFalse(allocations["adaptive_no_refinement"]["stop_threshold_applied"])
+            self.assertIsNone(
+                allocations["adaptive_no_refinement"]["config"]["stop_threshold"]
+            )
+            self.assertFalse(allocations["fixed_jump_1"]["stop_threshold_applied"])
 
     def test_multi_seed_model_ablation_requires_per_seed_checkpoints(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

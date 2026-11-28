@@ -1,4 +1,5 @@
 import gc
+import io
 import sys
 import tempfile
 import unittest
@@ -26,6 +27,7 @@ from worldmodels.benchmarks.metaworld import (
     make_metaworld_env,
 )
 from worldmodels.benchmarks.ogbench import (
+    OGBENCH_DATASET_URL,
     OGBenchLatentEnvironment,
     build_ogbench_latent_cache,
     convert_ogbench_npz_to_memmap,
@@ -299,6 +301,39 @@ class BenchmarkDatasetTests(unittest.TestCase):
                 convert_ogbench_npz_to_memmap(source, root / "memmap")
             with self.assertRaises(zipfile.BadZipFile):
                 validate_ogbench_npz(source)
+
+    def test_download_does_not_require_ogbench_runtime(self) -> None:
+        requests = []
+
+        def response(request):
+            requests.append(request.full_url)
+            output = io.BytesIO()
+            np.savez(
+                output,
+                observations=np.zeros((2, 4, 4, 3), dtype=np.uint8),
+                actions=np.zeros((2, 2), dtype=np.float32),
+                terminals=np.array([0, 1], dtype=np.float32),
+            )
+            output.seek(0)
+            output.status = 200
+            return output
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            dataset_name = "visual-cube-single-play-v0"
+            with (
+                patch.dict(sys.modules, {"ogbench": None}),
+                patch("urllib.request.urlopen", side_effect=response),
+            ):
+                paths = download_ogbench_dataset(dataset_name, root)
+            self.assertEqual(
+                requests,
+                [
+                    f"{OGBENCH_DATASET_URL}/{dataset_name}.npz",
+                    f"{OGBENCH_DATASET_URL}/{dataset_name}-val.npz",
+                ],
+            )
+            self.assertTrue(all(validate_ogbench_npz(path)["complete"] for path in paths.values()))
 
     def test_download_finalizes_valid_partials_without_network(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

@@ -68,7 +68,7 @@ python -m worldmodels validate --checkpoint checkpoints/dual-0.pt \
   --stop-threshold 0.5 --compare-iterated --output outputs/test-0.json
 ```
 
-`tau_stop` is fitted only with `--split calibration`. Test and closed-loop evaluation require an explicit finite, nonnegative `--stop-threshold`; reports record whether it was fitted or fixed. Train separate objective ablations instead of reusing the dual checkpoint, for example:
+`tau_stop` is fitted only with `--split calibration`. Test and closed-loop evaluation of threshold-enabled presets require an explicit finite, nonnegative `--stop-threshold`; reports record whether it was fitted or fixed. Presets that explicitly disable thresholding (`adaptive_deterministic`, `adaptive_no_uncertainty`, `adaptive_no_refinement`, fixed-jump, and one-step MPC) ignore the global threshold so it cannot silently re-enable the ablated mechanism. Train separate objective ablations instead of reusing the dual checkpoint, for example:
 
 ```bash
 python -m worldmodels train --cache outputs/cache --split train \
@@ -123,7 +123,7 @@ python -m worldmodels sweep --benchmark ogbench \
   --seeds 0 --stop-threshold 0.5 --output outputs/sweep.json
 ```
 
-The optional validation-report map uses the same `preset:seed` keys. Attached reports must match the checkpoint SHA-256 and preserve calibration, direct-versus-iterated, and clustered confidence-interval evidence inside the sweep JSON.
+The optional validation-report map uses the same `preset:seed` keys. Attached reports must match the checkpoint SHA-256 and preserve calibration, direct-versus-iterated, and clustered confidence-interval evidence inside the sweep JSON. `adaptive_no_downshift` keeps trusted-prefix truncation and uncertainty scoring but disables the second schedule; `adaptive_no_refinement` scores the full coarse rollout with the uncertainty penalty and no trusted-prefix truncation or second schedule.
 
 For compute-matched comparisons, add `--paired --flop-budget-per-plan N --flop-tolerance 0.1`. This calibrates each checkpoint's predictor FLOPs, allocates CEM candidates and iterations under the worst-case coarse-plus-fine schedule, fingerprints paired initial/goal latents, and fails if achieved per-plan predictor FLOPs exceed the budget or differ beyond the tolerance. Paired reports explicitly mark wall-clock matching as unavailable until deadline-based calibration is implemented.
 

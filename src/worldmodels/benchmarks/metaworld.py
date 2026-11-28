@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import math
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from dataclasses import asdict, replace
+from dataclasses import asdict
 from importlib import import_module
 from pathlib import Path
 from typing import Any
@@ -16,7 +16,7 @@ from ..cache import CacheManifest, load_cache_manifest, save_trajectory_cache
 from ..compute_matching import latent_fingerprint
 from ..data import Trajectory
 from ..evaluation import evaluate_episode, summarize_episodes
-from ..experiments import get_preset
+from ..experiments import apply_stop_threshold, get_preset
 from ..model import JumpPredictor
 from ..planner import AdaptiveCEMPlanner
 from ..uncertainty import fit_manifold_index_from_cache
@@ -611,9 +611,7 @@ def evaluate_metaworld(
                 f"[episodes, {expected_shape[0]}, {expected_shape[1]}], got {tuple(goal.shape)}"
             )
 
-    planner_config = preset.planner
-    if stop_threshold is not None:
-        planner_config = replace(planner_config, stop_threshold=stop_threshold)
+    planner_config = apply_stop_threshold(preset, stop_threshold)
     model.to(device)
     manifold_index = (
         fit_manifold_index_from_cache(
@@ -692,6 +690,9 @@ def evaluate_metaworld(
         "tasks": list(tasks),
         "preset": preset_name,
         "use_manifold": preset.use_manifold,
+        "uses_stop_threshold": preset.uses_stop_threshold,
+        "stop_threshold_applied": preset.uses_stop_threshold
+        and stop_threshold is not None,
         "use_render": use_render,
         "stop_on_success": stop_on_success,
         "planner_config": planner_report,

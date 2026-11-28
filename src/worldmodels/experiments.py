@@ -13,6 +13,7 @@ class ExperimentPreset:
     planner: PlannerConfig
     use_manifold: bool
     requires_separate_checkpoint: bool = True
+    uses_stop_threshold: bool = True
 
 
 def _fixed_schedule(schedule: tuple[int, ...], **overrides: Any) -> PlannerConfig:
@@ -30,6 +31,15 @@ def _fixed_schedule(schedule: tuple[int, ...], **overrides: Any) -> PlannerConfi
         execute_steps=min(2, schedule[0]),
     )
     return replace(config, **options)
+
+
+def apply_stop_threshold(
+    preset: ExperimentPreset,
+    stop_threshold: float | None,
+) -> PlannerConfig:
+    if stop_threshold is None or not preset.uses_stop_threshold:
+        return preset.planner
+    return replace(preset.planner, stop_threshold=stop_threshold)
 
 
 def get_preset(
@@ -72,6 +82,7 @@ def get_preset(
                 min_trusted_steps=0,
             ),
             use_manifold=False,
+            uses_stop_threshold=False,
         )
     elif name == "adaptive_no_inverse":
         preset = ExperimentPreset(
@@ -104,13 +115,19 @@ def get_preset(
         elif name == "adaptive_no_downshift":
             planner = replace(planner, allow_downshift=False)
         elif name == "adaptive_no_refinement":
-            planner = replace(planner, min_trusted_steps=0)
+            planner = replace(
+                planner,
+                stop_threshold=float("inf"),
+                min_trusted_steps=0,
+            )
         preset = ExperimentPreset(
             name=name,
             model=ModelConfig(**model_overrides),
             planner=planner,
             use_manifold=name != "adaptive_no_manifold",
             requires_separate_checkpoint=False,
+            uses_stop_threshold=name
+            not in {"adaptive_no_uncertainty", "adaptive_no_refinement"},
         )
     elif name in {
         "fixed_jump_1",
@@ -126,6 +143,7 @@ def get_preset(
             planner=_fixed_schedule((horizon,), **planner_overrides),
             use_manifold=False,
             requires_separate_checkpoint=False,
+            uses_stop_threshold=False,
         )
     elif name == "one_step_mpc_5":
         preset = ExperimentPreset(
@@ -133,6 +151,7 @@ def get_preset(
             model=ModelConfig(**model_overrides),
             planner=_fixed_schedule((1, 1, 1, 1, 1), **planner_overrides),
             use_manifold=False,
+            uses_stop_threshold=False,
         )
     elif name == "one_step_mpc_30":
         preset = ExperimentPreset(
@@ -143,6 +162,7 @@ def get_preset(
                 **{"candidates": 64, **planner_overrides},
             ),
             use_manifold=False,
+            uses_stop_threshold=False,
         )
     else:
         raise ValueError(f"unknown experiment preset: {name}")
