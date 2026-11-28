@@ -12,6 +12,7 @@ class ScriptedPredictor(nn.Module):
     def __init__(self, high_horizon: int, base_uncertainty: float) -> None:
         super().__init__()
         self.anchor = nn.Parameter(torch.zeros(()))
+        self.projection = nn.Linear(4, 4, bias=False)
         self.high_horizon = high_horizon
         self.base_uncertainty = base_uncertainty
         self.last_horizon = torch.ones(1, dtype=torch.long)
@@ -27,7 +28,7 @@ class ScriptedPredictor(nn.Module):
         counts = action_mask.sum(dim=1, keepdim=True).clamp_min(1)
         action_signal = (actions * action_mask.unsqueeze(-1)).sum(dim=1) / counts
         delta = action_signal.mean(dim=-1).view(-1, 1, 1)
-        mu = z_t + delta + self.anchor
+        mu = z_t + delta + self.anchor + self.projection(z_t)
         return Prediction(
             mu=mu,
             log_var=torch.zeros_like(mu),
@@ -83,6 +84,27 @@ class AdaptiveCEMPlannerTests(unittest.TestCase):
         self.assertEqual(result.actions.shape, (2, 2))
         self.assertEqual(result.forward_passes, 12)
         self.assertEqual(result.candidate_evaluations, 192)
+
+    def test_planner_measures_predictor_flops_for_each_schedule_pass(self) -> None:
+        coarse_planner = self.make_planner(
+            ScriptedPredictor(high_horizon=99, base_uncertainty=0.2),
+            threshold=0.5,
+        )
+        coarse_planner.measure_flops = True
+        coarse = coarse_planner.plan(self.z_t, self.goal)
+        fine_planner = self.make_planner(
+            ScriptedPredictor(high_horizon=8, base_uncertainty=0.2),
+            threshold=0.5,
+        )
+        fine_planner.measure_flops = True
+        fine = fine_planner.plan(self.z_t, self.goal)
+        self.assertGreater(coarse.predictor_flops, 0)
+        self.assertEqual(
+            fine.predictor_flops // fine.forward_passes,
+            coarse.predictor_flops // coarse.forward_passes,
+        )
+        self.assertEqual(fine.predictor_flops, coarse.predictor_flops * 2)
+
     def test_planner_can_disable_the_second_planning_pass(self) -> None:
         model = ScriptedPredictor(high_horizon=8, base_uncertainty=0.2)
         result = self.make_planner(

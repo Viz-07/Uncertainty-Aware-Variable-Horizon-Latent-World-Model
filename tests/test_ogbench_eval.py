@@ -76,12 +76,20 @@ class OGBenchEvaluationTests(unittest.TestCase):
             seed=7,
             task_ids=(0, 1),
             env_factory=lambda name: environment,
+            measure_flops=True,
         )
         self.assertTrue(environment.closed)
         self.assertEqual(environment.task_ids, [0, 1, 0])
         self.assertEqual(report["summary"]["success_rate"], 1.0)
         self.assertEqual(len(report["results"]), 3)
+        self.assertEqual([item["reset_seed"] for item in report["results"]], [7, 8, 9])
+        self.assertEqual(len({item["initial_latent_sha256"] for item in report["results"]}), 1)
         self.assertEqual(report["summary"]["planning_calls"], 1.0)
+        self.assertGreater(report["summary"]["mean_predictor_flops"], 0)
+        self.assertTrue(all(item["predictor_flops"] > 0 for item in report["results"]))
+        self.assertTrue(
+            all(len(item["predictor_flops_by_plan"]) == 1 for item in report["results"])
+        )
         self.assertEqual(report["planner_config"]["stop_threshold"], None)
         self.assertTrue(report["stop_threshold_is_infinite"])
 
@@ -298,6 +306,9 @@ class SweepCommandTests(unittest.TestCase):
             min_trusted_steps=0,
             stop_threshold=None,
             measure_flops=False,
+            paired=False,
+            flop_budget_per_plan=None,
+            flop_tolerance=0.1,
             max_reference_states=8,
             vjepa_model="base",
             vjepa_repo="facebookresearch/vjepa2",
@@ -454,6 +465,110 @@ class SweepCommandTests(unittest.TestCase):
             args.max_steps = 6
             with self.assertRaisesRegex(ValueError, "signature does not match"):
                 run_sweep(args)
+
+    def test_paired_sweep_allocates_budgets_and_audits_identical_episodes(self) -> None:
+        config = ModelConfig(
+            latent_tokens=2,
+            latent_dim=4,
+            action_dim=2,
+            max_horizon=2,
+            model_dim=8,
+            action_heads=2,
+            action_layers=1,
+            predictor_layers=1,
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            args = self.make_args(Path(directory), "ogbench")
+            args.seeds = [0]
+            args.presets = ["adaptive_dual", "adaptive_no_downshift", "fixed_jump_1"]
+            args.paired = True
+            args.flop_budget_per_plan = 1_000_000
+            save_checkpoint(
+                Path(args.checkpoint),
+                JumpPredictor(config),
+                metadata={
+                    "seed": 0,
+                    "split": "train",
+                    "model_config": config.__dict__,
+                    "data_config": {"horizons": (1, 2), "max_horizon": 2},
+                },
+            )
+
+            def fake_evaluation(*call_args, **kwargs):
+                model = call_args[0]
+                model(
+                    torch.zeros(1, 2, 4),
+                    torch.zeros(1, 2, 2),
+                    torch.ones(1, 2, dtype=torch.bool),
+                    torch.ones(1, dtype=torch.long),
+                )
+                return {
+                    "preset": kwargs["preset_name"],
+                    "summary": {
+                        "success_rate": 1.0,
+                        "mean_planning_ms": 1.0,
+                        "mean_forward_passes": 1.0,
+                        "mean_candidate_evaluations": 1.0,
+                    },
+                    "results": [
+                        {
+                            "task_id": 0,
+                            "episode": episode,
+                            "reset_seed": episode,
+                            "initial_latent_sha256": "initial",
+                            "goal_latent_sha256": "goal",
+                            "steps": 1,
+                            "planning_calls": 1,
+                            "predictor_flops": 900_000,
+                            "predictor_flops_by_plan": [900_000],
+                        }
+                        for episode in range(args.episodes)
+                    ],
+                }
+
+            with (
+                patch(
+                    "worldmodels.__main__._load_evaluation_model",
+                    return_value=(config, JumpPredictor(config), torch.device("cpu")),
+                ),
+                patch(
+                    "worldmodels.__main__._load_evaluation_encoder",
+                    return_value=TinyLatentEncoder(),
+                ),
+                patch(
+                    "worldmodels.benchmarks.ogbench.evaluate_ogbench",
+                    side_effect=fake_evaluation,
+                ) as evaluate,
+            ):
+                result = run_sweep(args)
+                self.assertEqual(evaluate.call_count, 3)
+                self.assertTrue(
+                    all(
+                        call.kwargs["measure_flops"]
+                        for call in evaluate.call_args_list
+                    )
+                )
+                self.assertTrue(
+                    all(
+                        call.kwargs["planner_overrides"]["candidates"] <= 4
+                        and call.kwargs["planner_overrides"]["iterations"] <= 1
+                        for call in evaluate.call_args_list
+                    )
+                )
+                evaluate.reset_mock()
+                resumed = run_sweep(args)
+                evaluate.assert_not_called()
+
+            self.assertTrue(result["compute_match"]["passed"])
+            self.assertFalse(result["compute_match"]["wall_clock_matched"])
+            self.assertEqual(
+                result["compute_match"]["checked_episode_pairs"],
+                (len(args.presets) - 1) * args.episodes,
+            )
+            self.assertEqual(resumed["compute_match"], result["compute_match"])
+            self.assertTrue(
+                all(run["compute_allocation"] is not None for run in result["runs"])
+            )
 
     def test_multi_seed_model_ablation_requires_per_seed_checkpoints(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

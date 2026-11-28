@@ -14,6 +14,7 @@ import torch
 from torch import Tensor
 
 from ..cache import CacheManifest
+from ..compute_matching import latent_fingerprint
 from ..data import Trajectory
 from ..evaluation import evaluate_episode, summarize_episodes
 from ..experiments import get_preset
@@ -426,6 +427,7 @@ def evaluate_ogbench(
     task_ids: Sequence[int] = (1,),
     max_reference_states: int = 10_000,
     env_factory: Callable[..., Any] | None = None,
+    measure_flops: bool = False,
 ) -> dict[str, Any]:
     if episodes < 1 or max_steps < 1:
         raise ValueError("episodes and max-steps must be positive")
@@ -455,11 +457,13 @@ def evaluate_ogbench(
         max_horizon=model.config.max_horizon,
         config=planner_config,
         manifold_index=manifold_index,
+        measure_flops=measure_flops,
     )
     env = (env_factory or make_ogbench_env)(env_name)
     latent_environment = OGBenchLatentEnvironment(env, encoder)
     generator = torch.Generator(device=device).manual_seed(seed + 1000)
     results = []
+    episode_results = []
     try:
         for episode_index in range(episodes):
             task_id = task_ids[episode_index % len(task_ids)]
@@ -467,15 +471,24 @@ def evaluate_ogbench(
                 seed=seed + episode_index,
                 task_id=task_id,
             )
+            episode_result = evaluate_episode(
+                planner,
+                initial_latent,
+                goal_latent,
+                latent_environment.step,
+                max_steps=max_steps,
+                generator=generator,
+            )
+            episode_results.append(episode_result)
             results.append(
-                evaluate_episode(
-                    planner,
-                    initial_latent,
-                    goal_latent,
-                    latent_environment.step,
-                    max_steps=max_steps,
-                    generator=generator,
-                )
+                {
+                    "task_id": task_id,
+                    "episode": episode_index,
+                    "reset_seed": seed + episode_index,
+                    "initial_latent_sha256": latent_fingerprint(initial_latent),
+                    "goal_latent_sha256": latent_fingerprint(goal_latent),
+                    **asdict(episode_result),
+                }
             )
     finally:
         latent_environment.close()
@@ -496,6 +509,6 @@ def evaluate_ogbench(
         "reference_cache": (
             str(Path(reference_cache).resolve()) if reference_cache is not None else None
         ),
-        "summary": summarize_episodes(results),
-        "results": [asdict(result) for result in results],
+        "summary": summarize_episodes(episode_results),
+        "results": results,
     }

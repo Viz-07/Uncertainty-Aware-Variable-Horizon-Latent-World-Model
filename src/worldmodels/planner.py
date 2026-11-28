@@ -22,6 +22,7 @@ class PlanResult:
     downshifted: bool
     forward_passes: int = 0
     candidate_evaluations: int = 0
+    predictor_flops: int = 0
 
 
 class AdaptiveCEMPlanner:
@@ -32,12 +33,14 @@ class AdaptiveCEMPlanner:
         max_horizon: int,
         config: PlannerConfig | None = None,
         manifold_index: ManifoldIndex | None = None,
+        measure_flops: bool = False,
     ) -> None:
         self.model = model
         self.action_dim = action_dim
         self.max_horizon = max_horizon
         self.config = config or PlannerConfig()
         self.manifold_index = manifold_index
+        self.measure_flops = measure_flops
         if self.config.metric not in {"cosine", "l2"}:
             raise ValueError("metric must be 'cosine' or 'l2'")
         if not self.config.coarse_schedule or not self.config.fine_schedule:
@@ -72,7 +75,7 @@ class AdaptiveCEMPlanner:
         plan_actions: Tensor,
         plan_mask: Tensor,
         schedule: tuple[int, ...],
-    ) -> tuple[Tensor, Tensor, Tensor, list[Tensor]]:
+    ) -> tuple[Tensor, Tensor, Tensor, list[Tensor], int]:
         candidates = plan_actions.shape[0]
         current = z_t.unsqueeze(0).expand(candidates, -1, -1)
         trusted_latent = current.clone()
@@ -80,14 +83,23 @@ class AdaptiveCEMPlanner:
         trusted_steps = torch.zeros(candidates, dtype=torch.long, device=self.device)
         trusted_control_steps = torch.zeros(candidates, dtype=torch.long, device=self.device)
         uncertainty_trace: list[Tensor] = []
+        predictor_flops = 0
 
         for macro_index, horizon in enumerate(schedule):
-            prediction = self.model(
+            model_inputs = (
                 current,
                 plan_actions[:, macro_index],
                 plan_mask[:, macro_index],
                 torch.full((candidates,), horizon, dtype=torch.long, device=self.device),
             )
+            if self.measure_flops:
+                from torch.utils.flop_counter import FlopCounterMode
+
+                with FlopCounterMode(display=False) as counter:
+                    prediction = self.model(*model_inputs)
+                predictor_flops += int(counter.get_total_flops())
+            else:
+                prediction = self.model(*model_inputs)
             uncertainty = self.model.uncertainty(prediction, self.manifold_index)
             uncertainty_trace.append(uncertainty.detach())
             proposed_uncertainty = cumulative_uncertainty + uncertainty
@@ -104,7 +116,7 @@ class AdaptiveCEMPlanner:
 
         scores = self._distance(trusted_latent, goal_z)
         scores = scores + self.config.uncertainty_penalty * cumulative_uncertainty
-        return scores, trusted_steps, trusted_control_steps, uncertainty_trace
+        return scores, trusted_steps, trusted_control_steps, uncertainty_trace, predictor_flops
 
     def _run_schedule(
         self,
@@ -122,6 +134,7 @@ class AdaptiveCEMPlanner:
         )
         std = torch.full_like(mean, self.config.initial_std)
         best_result: PlanResult | None = None
+        total_predictor_flops = 0
 
         for _ in range(self.config.iterations):
             samples = mean.unsqueeze(0) + std.unsqueeze(0) * torch.randn(
@@ -142,13 +155,16 @@ class AdaptiveCEMPlanner:
             for macro_index, horizon in enumerate(schedule):
                 plan_mask[:, macro_index, :horizon] = True
 
-            scores, trusted_steps, trusted_control_steps, trace = self._evaluate(
-                z_t,
-                goal_z,
-                samples,
-                plan_mask,
-                schedule,
+            scores, trusted_steps, trusted_control_steps, trace, predictor_flops = (
+                self._evaluate(
+                    z_t,
+                    goal_z,
+                    samples,
+                    plan_mask,
+                    schedule,
+                )
             )
+            total_predictor_flops += predictor_flops
             elite_count = min(self.config.elites, self.config.candidates)
             elite_indices = torch.topk(scores, elite_count, largest=False).indices
             elite_samples = samples[elite_indices]
@@ -181,6 +197,7 @@ class AdaptiveCEMPlanner:
         best_result.candidate_evaluations = (
             self.config.candidates * self.config.iterations * macro_steps
         )
+        best_result.predictor_flops = total_predictor_flops
         should_downshift = best_result.trusted_steps < self.config.min_trusted_steps
         return best_result, should_downshift
 
@@ -218,6 +235,7 @@ class AdaptiveCEMPlanner:
             fine_result.actions = fine_result.actions[: self.config.execute_steps]
             fine_result.forward_passes += coarse_result.forward_passes
             fine_result.candidate_evaluations += coarse_result.candidate_evaluations
+            fine_result.predictor_flops += coarse_result.predictor_flops
             return fine_result
         finally:
             self.model.train(was_training)

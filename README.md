@@ -125,6 +125,8 @@ python -m worldmodels sweep --benchmark ogbench \
 
 The optional validation-report map uses the same `preset:seed` keys. Attached reports must match the checkpoint SHA-256 and preserve calibration, direct-versus-iterated, and clustered confidence-interval evidence inside the sweep JSON.
 
+For compute-matched comparisons, add `--paired --flop-budget-per-plan N --flop-tolerance 0.1`. This calibrates each checkpoint's predictor FLOPs, allocates CEM candidates and iterations under the worst-case coarse-plus-fine schedule, fingerprints paired initial/goal latents, and fails if achieved per-plan predictor FLOPs exceed the budget or differ beyond the tolerance. Paired reports explicitly mark wall-clock matching as unavailable until deadline-based calibration is implemented.
+
 ## Repository layout
 
 - `src/worldmodels/model.py`: variable-step predictor and losses.

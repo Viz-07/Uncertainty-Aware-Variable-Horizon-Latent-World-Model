@@ -1429,7 +1429,14 @@ def _summarize_sweep_runs(runs: list[dict[str, object]]) -> dict[str, object]:
             average = sum(values) / len(values)
             variance = sum((value - average) ** 2 for value in values) / len(values)
             metrics[metric] = {"mean": average, "std": variance**0.5}
-        for metric in ("total_flops", "flops_per_episode", "flops_per_step"):
+        for metric in (
+            "total_flops",
+            "flops_per_episode",
+            "flops_per_step",
+            "total_predictor_flops",
+            "predictor_flops_per_episode",
+            "predictor_flops_per_step",
+        ):
             values = [
                 float(run[metric])
                 for run in selected
@@ -1459,13 +1466,24 @@ def run_sweep(args: argparse.Namespace) -> dict[str, object]:
     seeds = tuple(dict.fromkeys(args.seeds))
     if not presets or not seeds:
         raise ValueError("presets and seeds cannot be empty")
+    paired = bool(getattr(args, "paired", False))
+    flop_budget = getattr(args, "flop_budget_per_plan", None)
+    flop_tolerance = getattr(args, "flop_tolerance", 0.1)
+    if paired:
+        if len(presets) < 2:
+            raise ValueError("paired sweeps require at least two presets")
+        if flop_budget is None or flop_budget < 1:
+            raise ValueError("paired sweeps require a positive flop-budget-per-plan")
+        if flop_tolerance < 0:
+            raise ValueError("flop-tolerance cannot be negative")
+        args.measure_flops = True
     if args.benchmark == "ogbench" and (not args.env or not args.task_ids):
         raise ValueError("env and task-ids are required for OGBench")
     if args.benchmark == "metaworld" and not args.tasks:
         raise ValueError("tasks cannot be empty for Meta-World")
     if args.benchmark == "metaworld" and not Path(args.goal_latents).is_file():
         raise ValueError("goal-latents must point to an existing file")
-    from .experiments import list_presets
+    from .experiments import get_preset, list_presets
 
     unknown_presets = set(presets) - set(list_presets())
     if unknown_presets:
@@ -1515,6 +1533,9 @@ def run_sweep(args: argparse.Namespace) -> dict[str, object]:
         "planner_overrides": _evaluation_planner_overrides(args),
         "stop_threshold": args.stop_threshold,
         "measure_flops": args.measure_flops,
+        "paired": paired,
+        "flop_budget_per_plan": flop_budget,
+        "flop_tolerance": flop_tolerance,
     }
     output_path = Path(args.output)
     if output_path.is_file():
@@ -1548,6 +1569,51 @@ def run_sweep(args: argparse.Namespace) -> dict[str, object]:
             encoder = _load_evaluation_encoder(args, model_config, device)
             load_seconds = time.perf_counter() - load_started
             model_load_seconds += load_seconds
+            planner_overrides = _evaluation_planner_overrides(args)
+            allocation_report = None
+            if paired:
+                from .compute_matching import (
+                    allocate_planner_budget,
+                    calibrate_predictor_flops,
+                )
+
+                requested_planner = get_preset(
+                    preset,
+                    planner_overrides=planner_overrides,
+                ).planner
+                if args.stop_threshold is not None:
+                    requested_planner = replace(
+                        requested_planner,
+                        stop_threshold=args.stop_threshold,
+                    )
+                flop_cost = calibrate_predictor_flops(model, model_config, device)
+                allocation = allocate_planner_budget(
+                    requested_planner,
+                    flop_cost,
+                    flop_budget,
+                )
+                planner_overrides = {
+                    **planner_overrides,
+                    "candidates": allocation.config.candidates,
+                    "iterations": allocation.config.iterations,
+                    "elites": allocation.config.elites,
+                }
+                allocation_report = {
+                    **asdict(flop_cost),
+                    **asdict(allocation),
+                    "config": {
+                        **asdict(allocation.config),
+                        "stop_threshold": (
+                            None
+                            if math.isinf(allocation.config.stop_threshold)
+                            else allocation.config.stop_threshold
+                        ),
+                    },
+                    "selection_policy": (
+                        "maximize estimated worst-case FLOPs, then candidates, "
+                        "then iterations without exceeding requested maxima"
+                    ),
+                }
             evaluation_started = time.perf_counter()
             counter = (
                 FlopCounterMode(display=False)
@@ -1562,7 +1628,7 @@ def run_sweep(args: argparse.Namespace) -> dict[str, object]:
                         args.env,
                         reference_cache=args.reference_cache,
                         preset_name=preset,
-                        planner_overrides=_evaluation_planner_overrides(args),
+                        planner_overrides=planner_overrides,
                         stop_threshold=args.stop_threshold,
                         episodes=args.episodes,
                         max_steps=args.max_steps,
@@ -1570,6 +1636,7 @@ def run_sweep(args: argparse.Namespace) -> dict[str, object]:
                         device=device,
                         task_ids=args.task_ids,
                         max_reference_states=args.max_reference_states,
+                        measure_flops=args.measure_flops,
                     )
                 else:
                     evaluation = evaluate_metaworld(
@@ -1579,18 +1646,22 @@ def run_sweep(args: argparse.Namespace) -> dict[str, object]:
                         args.goal_latents,
                         reference_cache=args.reference_cache,
                         preset_name=preset,
-                        planner_overrides=_evaluation_planner_overrides(args),
+                        planner_overrides=planner_overrides,
                         stop_threshold=args.stop_threshold,
                         episodes=args.episodes,
                         max_steps=args.max_steps,
                         seed=seed,
                         device=device,
                         max_reference_states=args.max_reference_states,
+                        measure_flops=args.measure_flops,
                     )
             total_flops = (
                 flop_counter.get_total_flops() if args.measure_flops else None
             )
             total_steps = sum(int(result["steps"]) for result in evaluation["results"])
+            total_predictor_flops = sum(
+                int(result["predictor_flops"]) for result in evaluation["results"]
+            )
             runs.append(
                 {
                     "benchmark": args.benchmark,
@@ -1620,6 +1691,20 @@ def run_sweep(args: argparse.Namespace) -> dict[str, object]:
                         if total_flops is not None and total_steps
                         else None
                     ),
+                    "total_predictor_flops": (
+                        total_predictor_flops if args.measure_flops else None
+                    ),
+                    "predictor_flops_per_episode": (
+                        total_predictor_flops / args.episodes
+                        if args.measure_flops
+                        else None
+                    ),
+                    "predictor_flops_per_step": (
+                        total_predictor_flops / total_steps
+                        if args.measure_flops and total_steps
+                        else None
+                    ),
+                    "compute_allocation": allocation_report,
                     "summary": evaluation["summary"],
                     "report": evaluation,
                 }
@@ -1628,7 +1713,22 @@ def run_sweep(args: argparse.Namespace) -> dict[str, object]:
             report["summary"] = _summarize_sweep_runs(runs)
             _write_json_report(report, args.output)
     report["summary"] = _summarize_sweep_runs(runs)
+    if paired:
+        from .compute_matching import audit_paired_sweep
+
+        if len(runs) != len(presets) * len(seeds):
+            raise ValueError("paired sweep report is incomplete")
+        report["compute_match"] = audit_paired_sweep(
+            runs,
+            flop_budget=flop_budget,
+            tolerance=flop_tolerance,
+        )
     _write_json_report(report, args.output)
+    if paired and not report["compute_match"]["passed"]:
+        raise ValueError(
+            "paired FLOP audit failed: "
+            + "; ".join(report["compute_match"]["errors"][:5])
+        )
     return report
 
 
@@ -2020,6 +2120,22 @@ def main() -> None:
         "--measure-flops",
         action="store_true",
         help="count predictor and encoder FLOPs; measured wall time includes counter overhead",
+    )
+    sweep.add_argument(
+        "--paired",
+        action="store_true",
+        help="allocate per-preset CEM budgets and enforce paired episode FLOP matching",
+    )
+    sweep.add_argument(
+        "--flop-budget-per-plan",
+        type=int,
+        help="maximum measured predictor FLOPs per planning call in paired mode",
+    )
+    sweep.add_argument(
+        "--flop-tolerance",
+        type=float,
+        default=0.1,
+        help="allowed relative paired predictor-FLOP difference (default: 0.1)",
     )
     sweep.add_argument("--max-reference-states", type=int, default=10_000)
     sweep.add_argument("--vjepa-model", default="large")

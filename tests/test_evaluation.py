@@ -17,6 +17,7 @@ class FakePlanner:
             cumulative_uncertainty=0.2,
             uncertainty_trace=(0.2,),
             downshifted=True,
+            predictor_flops=128,
         )
 
 
@@ -41,6 +42,8 @@ class EvaluationTests(unittest.TestCase):
         self.assertEqual(result.steps, 2)
         self.assertEqual(result.planning_calls, 1)
         self.assertEqual(result.downshifts, 1)
+        self.assertEqual(result.predictor_flops, 128)
+        self.assertEqual(result.predictor_flops_by_plan, (128,))
         self.assertEqual(result.mean_trusted_steps, 1.0)
 
     def test_failed_terminal_state_does_not_continue_stepping(self) -> None:

@@ -13,6 +13,7 @@ import torch
 from torch import Tensor
 
 from ..cache import CacheManifest, load_cache_manifest, save_trajectory_cache
+from ..compute_matching import latent_fingerprint
 from ..data import Trajectory
 from ..evaluation import evaluate_episode, summarize_episodes
 from ..experiments import get_preset
@@ -568,6 +569,7 @@ def evaluate_metaworld(
     use_render: bool = True,
     stop_on_success: bool = True,
     env_factory: Callable[..., Any] | None = None,
+    measure_flops: bool = False,
 ) -> dict[str, Any]:
     if episodes < 1 or max_steps < 1:
         raise ValueError("episodes and max-steps must be positive")
@@ -630,6 +632,7 @@ def evaluate_metaworld(
         max_horizon=model.config.max_horizon,
         config=planner_config,
         manifold_index=manifold_index,
+        measure_flops=measure_flops,
     )
     factory = env_factory or make_metaworld_env
     latent_environments: dict[str, MetaWorldLatentEnvironment] = {}
@@ -672,6 +675,9 @@ def evaluate_metaworld(
                 {
                     "task": task,
                     "episode": episode_index,
+                    "reset_seed": seed + episode_index,
+                    "initial_latent_sha256": latent_fingerprint(initial_latent),
+                    "goal_latent_sha256": latent_fingerprint(goal_latent),
                     **asdict(episode_result),
                 }
             )

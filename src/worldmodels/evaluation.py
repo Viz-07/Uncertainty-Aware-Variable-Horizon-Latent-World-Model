@@ -30,6 +30,8 @@ class EpisodeResult:
     mean_trusted_steps: float
     forward_passes: int = 0
     candidate_evaluations: int = 0
+    predictor_flops: int = 0
+    predictor_flops_by_plan: tuple[int, ...] = ()
 
 
 StepFunction = Callable[[Tensor], StepResult]
@@ -53,6 +55,8 @@ def evaluate_episode(
     downshifts = 0
     forward_passes = 0
     candidate_evaluations = 0
+    predictor_flops = 0
+    predictor_flops_by_plan: list[int] = []
     trusted_steps: list[int] = []
     success = False
     finished = False
@@ -65,6 +69,8 @@ def evaluate_episode(
         downshifts += int(plan.downshifted)
         forward_passes += plan.forward_passes
         candidate_evaluations += plan.candidate_evaluations
+        predictor_flops += plan.predictor_flops
+        predictor_flops_by_plan.append(plan.predictor_flops)
         trusted_steps.append(plan.trusted_steps)
 
         for action in plan.actions:
@@ -89,6 +95,8 @@ def evaluate_episode(
         mean_trusted_steps=mean(trusted_steps) if trusted_steps else 0.0,
         forward_passes=forward_passes,
         candidate_evaluations=candidate_evaluations,
+        predictor_flops=predictor_flops,
+        predictor_flops_by_plan=tuple(predictor_flops_by_plan),
     )
 
 
@@ -112,5 +120,10 @@ def summarize_episodes(episodes: Iterable[EpisodeResult]) -> dict[str, float]:
         "mean_forward_passes": mean(result.forward_passes for result in results),
         "mean_candidate_evaluations": mean(
             result.candidate_evaluations for result in results
+        ),
+        "mean_predictor_flops": mean(result.predictor_flops for result in results),
+        "predictor_flops_per_step": (
+            sum(result.predictor_flops for result in results)
+            / sum(result.steps for result in results)
         ),
     }
