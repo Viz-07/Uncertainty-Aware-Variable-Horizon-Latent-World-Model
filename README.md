@@ -74,6 +74,12 @@ python -m worldmodels validate --checkpoint checkpoints/dual-0.pt \
 python -m worldmodels train --cache outputs/cache --split train \
   --horizons 1 2 4 8 16 --inverse-dynamics-weight 0 \
   --seed 0 --output checkpoints/no-inverse-0.pt
+python -m worldmodels train --cache outputs/cache --split train \
+  --horizons 1 2 4 8 16 --deterministic \
+  --seed 0 --output checkpoints/deterministic-0.pt
+python -m worldmodels train --cache outputs/cache --split train \
+  --horizons 1 2 4 8 16 --ensemble-size 3 \
+  --seed 0 --output checkpoints/ensemble-0.pt
 ```
 
 ### Representation canary

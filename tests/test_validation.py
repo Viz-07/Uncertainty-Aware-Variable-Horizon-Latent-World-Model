@@ -192,6 +192,8 @@ class CacheValidationTests(unittest.TestCase):
                 cosine_weight=0.1,
                 inverse_dynamics_weight=0.0,
                 manifold_weight=1.0,
+                deterministic=False,
+                ensemble_size=1,
                 learning_rate=1e-3,
                 variance_warmup_steps=0,
                 grad_clip=1.0,

@@ -318,6 +318,10 @@ def run_train(args: argparse.Namespace) -> dict[str, object]:
         raise ValueError("log-variance bounds must be finite")
     if args.min_log_var >= args.max_log_var:
         raise ValueError("min-log-var must be smaller than max-log-var")
+    if args.ensemble_size < 1:
+        raise ValueError("ensemble-size must be positive")
+    if args.deterministic and args.ensemble_size > 1:
+        raise ValueError("deterministic and ensemble predictors are mutually exclusive")
     auxiliary_weights = (
         args.cosine_weight,
         args.inverse_dynamics_weight,
@@ -352,6 +356,8 @@ def run_train(args: argparse.Namespace) -> dict[str, object]:
         cosine_weight=args.cosine_weight,
         inverse_dynamics_weight=args.inverse_dynamics_weight,
         manifold_weight=args.manifold_weight,
+        deterministic=args.deterministic,
+        ensemble_size=args.ensemble_size,
     )
     data_config = DataConfig(horizons=horizons, max_horizon=max_horizon)
     training_config = TrainingConfig(
@@ -385,6 +391,12 @@ def run_train(args: argparse.Namespace) -> dict[str, object]:
         device,
         num_steps=args.steps,
     )
+    if args.deterministic:
+        loss_protocol = "deterministic_mse"
+    elif args.ensemble_size > 1:
+        loss_protocol = "ensemble_beta_weighted_gaussian_nll"
+    else:
+        loss_protocol = "beta_weighted_gaussian_nll"
     metadata = {
         "seed": args.seed,
         "device": str(device),
@@ -397,7 +409,7 @@ def run_train(args: argparse.Namespace) -> dict[str, object]:
             name: manifest.splits.count(name)
             for name in ("train", "calibration", "test")
         },
-        "loss_protocol": "beta_weighted_gaussian_nll",
+        "loss_protocol": loss_protocol,
         "model_config": asdict(model_config),
         "data_config": asdict(data_config),
         "training_config": asdict(training_config),
@@ -1711,6 +1723,17 @@ def main() -> None:
     train.add_argument("--cosine-weight", type=float, default=0.1)
     train.add_argument("--inverse-dynamics-weight", type=float, default=0.1)
     train.add_argument("--manifold-weight", type=float, default=1.0)
+    train.add_argument(
+        "--deterministic",
+        action="store_true",
+        help="train an MSE predictor with zero model uncertainty",
+    )
+    train.add_argument(
+        "--ensemble-size",
+        type=int,
+        default=1,
+        help="number of independently initialized prediction heads",
+    )
     train.add_argument("--learning-rate", type=float, default=3e-4)
     train.add_argument("--variance-warmup-steps", type=int, default=10)
     train.add_argument("--grad-clip", type=float, default=1.0)

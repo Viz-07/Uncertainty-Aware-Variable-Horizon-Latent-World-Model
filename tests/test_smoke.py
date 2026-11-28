@@ -130,6 +130,9 @@ class TrainCommandTests(unittest.TestCase):
             )
             self.assertEqual(metadata["seed"], 11)
             self.assertEqual(metadata["train_steps"], 2)
+            self.assertEqual(metadata["loss_protocol"], "beta_weighted_gaussian_nll")
+            self.assertFalse(metadata["model_config"]["deterministic"])
+            self.assertEqual(metadata["model_config"]["ensemble_size"], 1)
             self.assertEqual(metadata["cache_manifest"]["num_shards"], 2)
             self.assertEqual(metadata["model_config"]["latent_tokens"], 2)
             self.assertEqual(metadata["model_config"]["latent_dim"], 4)
@@ -184,6 +187,114 @@ class TrainCommandTests(unittest.TestCase):
             self.assertEqual(validation_result["split"], "test")
             self.assertTrue(report_path.is_file())
             self.assertFalse(report_path.with_suffix(".json.tmp").exists())
+
+    def test_training_cli_supports_deterministic_and_ensemble_variants(self) -> None:
+        root = Path(__file__).resolve().parents[1]
+        trajectories = synthetic_trajectories(
+            num_trajectories=3,
+            trajectory_length=8,
+            latent_tokens=2,
+            latent_dim=4,
+            action_dim=3,
+            seed=4,
+        )
+        trajectories[-1].split = "test"
+        with tempfile.TemporaryDirectory() as directory:
+            cache_dir = Path(directory) / "cache"
+            save_trajectory_cache(trajectories, cache_dir, shard_size=2)
+            base_command = [
+                sys.executable,
+                "-m",
+                "worldmodels",
+                "train",
+                "--cache",
+                str(cache_dir),
+                "--steps",
+                "2",
+                "--batch-size",
+                "4",
+                "--num-workers",
+                "0",
+                "--horizons",
+                "1",
+                "2",
+                "--model-dim",
+                "16",
+                "--action-layers",
+                "1",
+                "--predictor-layers",
+                "1",
+                "--seed",
+                "11",
+                "--device",
+                "cpu",
+            ]
+            variants = (
+                (
+                    "deterministic",
+                    ["--deterministic"],
+                    "deterministic_mse",
+                    True,
+                    1,
+                ),
+                (
+                    "ensemble",
+                    ["--ensemble-size", "3"],
+                    "ensemble_beta_weighted_gaussian_nll",
+                    False,
+                    3,
+                ),
+            )
+            for name, flags, protocol, deterministic, ensemble_size in variants:
+                with self.subTest(variant=name):
+                    output = Path(directory) / f"{name}.pt"
+                    completed = subprocess.run(
+                        base_command + ["--output", str(output)] + flags,
+                        cwd=root,
+                        check=False,
+                        capture_output=True,
+                        text=True,
+                        timeout=120,
+                    )
+                    self.assertEqual(completed.returncode, 0, completed.stderr)
+                    payload = load_checkpoint(output)
+                    metadata = payload["metadata"]
+                    self.assertEqual(metadata["loss_protocol"], protocol)
+                    self.assertEqual(
+                        metadata["model_config"]["deterministic"],
+                        deterministic,
+                    )
+                    self.assertEqual(
+                        metadata["model_config"]["ensemble_size"],
+                        ensemble_size,
+                    )
+                    model = JumpPredictor(ModelConfig(**metadata["model_config"]))
+                    load_checkpoint(output, model=model)
+                    if ensemble_size > 1:
+                        self.assertEqual(len(model.mu_heads), ensemble_size)
+                        self.assertEqual(len(model.log_var_heads), ensemble_size)
+
+            invalid_cases = (
+                (
+                    ["--deterministic", "--ensemble-size", "3"],
+                    "mutually exclusive",
+                ),
+                (["--ensemble-size", "0"], "ensemble-size must be positive"),
+            )
+            for flags, message in invalid_cases:
+                with self.subTest(flags=flags):
+                    completed = subprocess.run(
+                        base_command
+                        + ["--output", str(Path(directory) / "invalid.pt")]
+                        + flags,
+                        cwd=root,
+                        check=False,
+                        capture_output=True,
+                        text=True,
+                        timeout=120,
+                    )
+                    self.assertNotEqual(completed.returncode, 0)
+                    self.assertIn(message, completed.stderr)
 
 
 if __name__ == "__main__":
