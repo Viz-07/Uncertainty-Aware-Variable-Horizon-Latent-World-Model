@@ -14,6 +14,7 @@ from worldmodels.__main__ import run_eval_metaworld
 from worldmodels.benchmarks.metaworld import (
     MetaWorldLatentEnvironment,
     evaluate_metaworld,
+    metaworld_reset_identity,
 )
 from worldmodels.checkpoint import save_checkpoint
 from worldmodels.config import ModelConfig
@@ -42,6 +43,9 @@ class TinyMetaWorldEnvironment:
         self.seeds.append(seed)
         return torch.zeros(5), {}
 
+    def _get_pos_goal(self) -> np.ndarray:
+        return np.array([1.0, 2.0, 3.0], dtype=np.float32)
+
     def step(self, action) -> tuple[torch.Tensor, float, bool, bool, dict]:
         self.data.qpos = self.data.qpos + np.asarray(action, dtype=np.float32)
         return torch.ones(5), 1.0, False, False, {"success": True}
@@ -61,6 +65,10 @@ def tiny_config() -> ModelConfig:
         action_layers=1,
         predictor_layers=1,
     )
+
+
+def encode_goal_observation(observation: torch.Tensor) -> torch.Tensor:
+    return TinyLatentEncoder()(observation.unsqueeze(0))[0]
 
 
 class MetaWorldEvaluationTests(unittest.TestCase):
@@ -106,14 +114,29 @@ class MetaWorldEvaluationTests(unittest.TestCase):
             ["reach-v3", "push-v3", "reach-v3"],
         )
         self.assertEqual(report["summary"]["planning_calls"], 1.0)
-        self.assertEqual([result["task"] for result in report["results"]], [
-            "reach-v3",
-            "push-v3",
-            "reach-v3",
-        ])
+        self.assertEqual(
+            [result["task"] for result in report["results"]],
+            [
+                "reach-v3",
+                "push-v3",
+                "reach-v3",
+            ],
+        )
         self.assertEqual(environments["reach-v3"].seeds, [7, 9])
         self.assertEqual(environments["push-v3"].seeds, [8])
-        self.assertTrue(all(environment.closed for environment in environments.values()))
+        self.assertTrue(
+            all(environment.closed for environment in environments.values())
+        )
+        self.assertEqual(report["benchmark"], "metaworld")
+        self.assertTrue(
+            all(item["initial_observation_sha256"] for item in report["results"])
+        )
+        self.assertTrue(
+            all(item["goal_observation_sha256"] is None for item in report["results"])
+        )
+        self.assertTrue(
+            all(item["goal_provenance_verified"] is False for item in report["results"])
+        )
         self.assertTrue(report["stop_threshold_is_infinite"])
         self.assertEqual(report["planner_config"]["time_budget_seconds"], 0.1)
         self.assertEqual(report["wall_budget_per_plan"], 0.1)
@@ -176,6 +199,72 @@ class MetaWorldEvaluationTests(unittest.TestCase):
         self.assertFalse(report["confidence_intervals"]["available"])
         self.assertEqual(report["confidence_intervals"]["cluster_count"], 1)
 
+    def test_goal_artifact_binds_each_planned_latent_to_its_raw_observation(self) -> None:
+        observations = torch.stack(
+            (
+                torch.zeros(8, 8, 3, dtype=torch.uint8),
+                torch.full((8, 8, 3), 255, dtype=torch.uint8),
+            )
+        )
+        latents = torch.stack(
+            [encode_goal_observation(observation) for observation in observations]
+        )
+        artifact = {
+            "format_version": 1,
+            "latents": {"reach-v3": latents},
+            "observations": {"reach-v3": observations},
+        }
+        report = evaluate_metaworld(
+            JumpPredictor(tiny_config()),
+            TinyLatentEncoder(),
+            ["reach-v3"],
+            artifact,
+            goal_encoder=encode_goal_observation,
+            preset_name="one_step_mpc_5",
+            planner_overrides={
+                "candidates": 4,
+                "iterations": 1,
+                "elites": 2,
+                "execute_steps": 1,
+                "min_trusted_steps": 0,
+                "uncertainty_penalty": 0.0,
+            },
+            episodes=2,
+            max_steps=2,
+            use_render=False,
+            env_factory=lambda task: TinyMetaWorldEnvironment(),
+            environment_version_match="verified",
+        )
+        self.assertEqual(report["environment_version_match"], "verified")
+        self.assertTrue(
+            all(item["goal_provenance_verified"] for item in report["results"])
+        )
+        self.assertTrue(
+            all(item["goal_observation_sha256"] for item in report["results"])
+        )
+        self.assertTrue(
+            all(item["goal_environment_sha256"] for item in report["results"])
+        )
+        self.assertNotEqual(
+            report["results"][0]["goal_latent_sha256"],
+            report["results"][1]["goal_latent_sha256"],
+        )
+
+        artifact["latents"]["reach-v3"][1] = torch.zeros(2, 4)
+        with self.assertRaisesRegex(ValueError, "does not exactly match"):
+            evaluate_metaworld(
+                JumpPredictor(tiny_config()),
+                TinyLatentEncoder(),
+                ["reach-v3"],
+                artifact,
+                goal_encoder=encode_goal_observation,
+                preset_name="one_step_mpc_5",
+                episodes=2,
+                max_steps=1,
+                use_render=False,
+                env_factory=lambda task: TinyMetaWorldEnvironment(),
+            )
+
     def test_manifold_preset_requires_reference_cache(self) -> None:
         with self.assertRaisesRegex(ValueError, "requires a reference cache"):
             evaluate_metaworld(
@@ -205,6 +294,45 @@ class MetaWorldEvaluationTests(unittest.TestCase):
                 preset_name="one_step_mpc_5",
             )
 
+    def test_reset_identity_includes_full_precision_observation_and_simulator_state(
+        self,
+    ) -> None:
+        observation = np.array([1.0, 2.0], dtype=np.float64)
+        environment = SimpleNamespace(
+            data=SimpleNamespace(
+                qpos=np.array([3.0, 4.0], dtype=np.float64),
+                qvel=np.array([5.0, 6.0], dtype=np.float64),
+            ),
+            _get_pos_goal=lambda: np.array([7.0, 8.0], dtype=np.float64),
+        )
+        initial_hash, goal_hash = metaworld_reset_identity(environment, observation)
+        changed_qvel = SimpleNamespace(
+            data=SimpleNamespace(
+                qpos=environment.data.qpos,
+                qvel=np.array([5.0, np.nextafter(6.0, np.inf)], dtype=np.float64),
+            ),
+            _get_pos_goal=environment._get_pos_goal,
+        )
+        self.assertNotEqual(
+            initial_hash,
+            metaworld_reset_identity(changed_qvel, observation)[0],
+        )
+        environment.data.qpos = environment.data.qpos + 1e-12
+        self.assertNotEqual(
+            initial_hash,
+            metaworld_reset_identity(environment, observation)[0],
+        )
+        self.assertEqual(
+            goal_hash,
+            metaworld_reset_identity(environment, observation)[1],
+        )
+        changed_observation = observation.copy()
+        changed_observation[0] = np.nextafter(changed_observation[0], np.inf)
+        self.assertNotEqual(
+            initial_hash,
+            metaworld_reset_identity(environment, changed_observation)[0],
+        )
+
     def test_reset_moves_goal_to_observation_device_and_dtype(self) -> None:
         adapter = MetaWorldLatentEnvironment(
             TinyMetaWorldEnvironment(),
@@ -217,6 +345,59 @@ class MetaWorldEvaluationTests(unittest.TestCase):
         )
         self.assertEqual(goal.device, initial.device)
         self.assertEqual(goal.dtype, initial.dtype)
+        self.assertIsNotNone(adapter.last_initial_observation_sha256)
+        self.assertIsNone(adapter.last_goal_observation_sha256)
+        self.assertFalse(adapter.last_goal_provenance_verified)
+        adapter.close()
+
+    def test_raw_goal_observation_alone_does_not_verify_unrelated_latent(self) -> None:
+        adapter = MetaWorldLatentEnvironment(
+            TinyMetaWorldEnvironment(),
+            TinyLatentEncoder(),
+            use_render=False,
+        )
+        adapter.reset(
+            seed=1,
+            goal_latent=torch.zeros(2, 4),
+            goal_observation=torch.ones(5),
+        )
+        self.assertIsNotNone(adapter.last_initial_observation_sha256)
+        self.assertIsNotNone(adapter.last_goal_observation_sha256)
+        self.assertFalse(adapter.last_goal_provenance_verified)
+        adapter.close()
+
+    def test_goal_observation_encoder_verifies_planned_latent(self) -> None:
+        goal_observation = torch.ones(5)
+        goal_latent = encode_goal_observation(goal_observation)
+        adapter = MetaWorldLatentEnvironment(
+            TinyMetaWorldEnvironment(),
+            TinyLatentEncoder(),
+            use_render=False,
+        )
+        initial, goal = adapter.reset(
+            seed=1,
+            goal_latent=goal_latent,
+            goal_observation=goal_observation,
+            goal_encoder=encode_goal_observation,
+        )
+        self.assertTrue(adapter.last_goal_provenance_verified)
+        self.assertTrue(torch.equal(goal, goal_latent.to(initial)))
+        adapter.close()
+
+    def test_mismatched_goal_latent_and_observation_fail_closed(self) -> None:
+        encoder = TinyLatentEncoder()
+        adapter = MetaWorldLatentEnvironment(
+            TinyMetaWorldEnvironment(),
+            encoder,
+            use_render=False,
+        )
+        with self.assertRaisesRegex(ValueError, "does not exactly match"):
+            adapter.reset(
+                seed=1,
+                goal_latent=torch.zeros(2, 4),
+                goal_observation=torch.ones(5),
+                goal_encoder=encode_goal_observation,
+            )
         adapter.close()
 
     def test_eval_command_loads_checkpoint_and_writes_report(self) -> None:
@@ -263,9 +444,11 @@ class MetaWorldEvaluationTests(unittest.TestCase):
                 encoder_dtype="float32",
                 seed=3,
                 device="cpu",
+                environment_version_match="verified",
             )
             fake_report = {
                 "preset": "adaptive_aleatoric",
+                "environment_version_match": "verified",
                 "summary": {"success_rate": 1.0},
                 "results": [],
             }
@@ -281,11 +464,15 @@ class MetaWorldEvaluationTests(unittest.TestCase):
             ):
                 result = run_eval_metaworld(args)
             self.assertEqual(evaluate.call_args.kwargs["wall_budget_per_plan"], 0.25)
+            self.assertEqual(
+                evaluate.call_args.kwargs["environment_version_match"], "verified"
+            )
             self.assertEqual(result["summary"]["success_rate"], 1.0)
             self.assertTrue(output.is_file())
             report = json.loads(output.read_text())
             self.assertEqual(report["preset"], "adaptive_aleatoric")
             self.assertEqual(report["goal_latents"], str(goal_file.resolve()))
+            self.assertEqual(report["environment_version_match"], "verified")
 
 
 if __name__ == "__main__":

@@ -6,6 +6,7 @@ import shutil
 import urllib.request
 import zipfile
 from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Any
@@ -14,7 +15,11 @@ import torch
 from torch import Tensor
 
 from ..cache import CacheManifest
-from ..compute_matching import latent_fingerprint
+from ..compute_matching import (
+    latent_fingerprint,
+    mapping_fingerprint,
+    value_fingerprint,
+)
 from ..data import Trajectory
 from ..evaluation import (
     clustered_episode_confidence_intervals,
@@ -35,6 +40,35 @@ from .common import (
 )
 
 OGBENCH_DATASET_URL = "https://rail.eecs.berkeley.edu/datasets/ogbench"
+OGBENCH_RESET_IDENTITY_PROTOCOL = (
+    "ogbench_privileged_reset_state_and_simulator_goal_targets_with_seeded_numpy_noise"
+)
+
+
+@contextmanager
+def ogbench_numpy_rng_scope(seed: int | None) -> Iterator[None]:
+    import numpy as np
+
+    numpy_state = np.random.get_state()
+    try:
+        if seed is not None:
+            np.random.seed(seed)
+        yield
+    finally:
+        np.random.set_state(numpy_state)
+
+
+def reset_ogbench_environment(
+    env: Any,
+    *,
+    seed: int | None,
+    options: Mapping[str, Any] | None = None,
+    manage_numpy_rng: bool = True,
+) -> tuple[Any, Mapping[str, Any]]:
+    if manage_numpy_rng:
+        with ogbench_numpy_rng_scope(seed):
+            return env.reset(seed=seed, options=options)
+    return env.reset(seed=seed, options=options)
 
 
 def make_ogbench_env(env_name: str, **kwargs: Any) -> Any:
@@ -43,6 +77,73 @@ def make_ogbench_env(env_name: str, **kwargs: Any) -> Any:
     except ImportError as error:
         raise ImportError("OGBench support requires the optional 'ogbench' package") from error
     return ogbench_make(env_name, env_only=True, **kwargs)
+
+
+def _base_environment(env: Any) -> Any:
+    seen: set[int] = set()
+    while hasattr(env, "env"):
+        if id(env) in seen:
+            raise ValueError("environment wrapper chain contains a cycle")
+        seen.add(id(env))
+        env = env.env
+    return env
+
+
+def _privileged_goal_state(env: Any, info: Mapping[str, Any]) -> Any:
+    import numpy as np
+
+    base = _base_environment(env)
+    data = getattr(base, "_data", None)
+    if data is None:
+        data = getattr(base, "data", None)
+    target_ids = getattr(base, "_cube_target_mocap_ids", None)
+    goal_parts: dict[str, Any] = {}
+    if data is not None and target_ids is not None:
+        indices = np.asarray(target_ids, dtype=np.int64)
+        goal_parts["target_positions"] = np.asarray(data.mocap_pos)[indices]
+        goal_parts["target_quaternions"] = np.asarray(data.mocap_quat)[indices]
+    for name in (
+        "_target_button_states",
+        "_target_drawer_pos",
+        "_target_window_pos",
+        "cur_goal_xy",
+    ):
+        value = getattr(base, name, None)
+        if value is not None:
+            goal_parts[name] = value
+    if goal_parts:
+        return goal_parts
+    goal = info.get("goal")
+    if goal is not None and np.asarray(goal).ndim == 1:
+        return {"goal_state": goal}
+    return None
+
+
+def ogbench_reset_identity(
+    env: Any,
+    info: Mapping[str, Any],
+) -> tuple[str | None, str | None]:
+    base = _base_environment(env)
+    environment_info = {
+        key: value
+        for key, value in info.items()
+        if key not in {"goal", "goal_rendered", "control"}
+    }
+    initial_identity = (
+        mapping_fingerprint(environment_info) if environment_info else None
+    )
+    if initial_identity is None:
+        data = getattr(base, "_data", None)
+        if data is None:
+            data = getattr(base, "data", None)
+        if data is not None:
+            qpos = getattr(data, "qpos", None)
+            qvel = getattr(data, "qvel", None)
+            if qpos is not None and qvel is not None:
+                initial_identity = mapping_fingerprint({"qpos": qpos, "qvel": qvel})
+    goal_state = _privileged_goal_state(env, info)
+    goal_identity = value_fingerprint(goal_state) if goal_state is not None else None
+    return initial_identity, goal_identity
 
 
 def _write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
@@ -253,8 +354,14 @@ def load_ogbench_memmap_dataset(
     if observations.ndim != 4 or actions.ndim != 2:
         raise ValueError("memory-mapped OGBench arrays have invalid shapes")
     length = original_terminals.shape[0]
-    if original_terminals.ndim != 1 or observations.shape[0] != length or actions.shape[0] != length:
-        raise ValueError("memory-mapped OGBench arrays must have matching leading dimensions")
+    if (
+        original_terminals.ndim != 1
+        or observations.shape[0] != length
+        or actions.shape[0] != length
+    ):
+        raise ValueError(
+            "memory-mapped OGBench arrays must have matching leading dimensions"
+        )
     terminals = np.empty(length, dtype=np.float32)
     terminals[:-1] = original_terminals[1:]
     terminals[-1] = 1.0
@@ -389,28 +496,37 @@ class OGBenchLatentEnvironment(GymnasiumLatentEnvironment):
             stop_on_success=stop_on_success,
         )
         self.render_goal = render_goal
-        self._goal_latents: dict[int, Tensor] = {}
+        self.last_initial_environment_sha256: str | None = None
+        self.last_goal_environment_sha256: str | None = None
 
     def reset(
         self,
         seed: int | None = None,
         task_id: int = 0,
         goal_latent: Tensor | None = None,
+        manage_numpy_rng: bool = True,
     ) -> tuple[Tensor, Tensor]:
-        observation, info = self.env.reset(
+        observation, info = reset_ogbench_environment(
+            self.env,
             seed=seed,
             options={"task_id": task_id, "render_goal": self.render_goal},
+            manage_numpy_rng=manage_numpy_rng,
         )
+        (
+            self.last_initial_environment_sha256,
+            self.last_goal_environment_sha256,
+        ) = ogbench_reset_identity(self.env, info)
+        goal_state = info.get("goal")
         initial_latent = self._encode(observation)
         if goal_latent is not None:
             goal = torch.as_tensor(goal_latent)
-        elif task_id in self._goal_latents:
-            goal = self._goal_latents[task_id]
         else:
-            if "goal" not in info:
+            goal_observation = info.get("goal_rendered")
+            if goal_observation is None:
+                goal_observation = goal_state
+            if goal_observation is None:
                 raise ValueError("OGBench reset info must contain a goal observation")
-            goal = self._encode(info["goal"])
-            self._goal_latents[task_id] = goal
+            goal = self._encode(goal_observation)
         if goal.shape != initial_latent.shape:
             raise ValueError("goal latent must match the observation latent shape")
         return initial_latent, goal
@@ -430,6 +546,7 @@ def evaluate_ogbench(
     seed: int = 0,
     device: str | torch.device = "cpu",
     task_ids: Sequence[int] = (1,),
+    episode_indices: Sequence[int] | None = None,
     max_reference_states: int = 10_000,
     env_factory: Callable[..., Any] | None = None,
     measure_flops: bool = False,
@@ -441,6 +558,14 @@ def evaluate_ogbench(
         raise ValueError("episodes and max-steps must be positive")
     if not task_ids:
         raise ValueError("at least one OGBench task id is required")
+    if episode_indices is None:
+        episode_indices = tuple(range(episodes))
+    else:
+        episode_indices = tuple(int(index) for index in episode_indices)
+        if len(episode_indices) != episodes:
+            raise ValueError("episode-indices must contain exactly episodes entries")
+        if len(set(episode_indices)) != episodes:
+            raise ValueError("episode-indices must be unique")
     preset = get_preset(preset_name, planner_overrides=planner_overrides)
     if preset.use_manifold and reference_cache is None:
         raise ValueError("this preset requires a reference cache for manifold drift")
@@ -486,20 +611,22 @@ def evaluate_ogbench(
     episode_results = []
     episode_clusters: list[str] = []
     try:
-        for episode_index in range(episodes):
+        for episode_index in episode_indices:
             task_id = task_ids[episode_index % len(task_ids)]
-            initial_latent, goal_latent = latent_environment.reset(
-                seed=seed + episode_index,
-                task_id=task_id,
-            )
-            episode_result = evaluate_episode(
-                planner,
-                initial_latent,
-                goal_latent,
-                latent_environment.step,
-                max_steps=max_steps,
-                generator=generator,
-            )
+            with ogbench_numpy_rng_scope(seed + episode_index):
+                initial_latent, goal_latent = latent_environment.reset(
+                    seed=seed + episode_index,
+                    task_id=task_id,
+                    manage_numpy_rng=False,
+                )
+                episode_result = evaluate_episode(
+                    planner,
+                    initial_latent,
+                    goal_latent,
+                    latent_environment.step,
+                    max_steps=max_steps,
+                    generator=generator,
+                )
             episode_results.append(episode_result)
             episode_clusters.append(f"task-{task_id}")
             results.append(
@@ -510,6 +637,12 @@ def evaluate_ogbench(
                     "reset_seed": seed + episode_index,
                     "initial_latent_sha256": latent_fingerprint(initial_latent),
                     "goal_latent_sha256": latent_fingerprint(goal_latent),
+                    "initial_environment_sha256": (
+                        latent_environment.last_initial_environment_sha256
+                    ),
+                    "goal_environment_sha256": (
+                        latent_environment.last_goal_environment_sha256
+                    ),
                     **asdict(episode_result),
                 }
             )
@@ -520,6 +653,7 @@ def evaluate_ogbench(
     if infinite_threshold:
         planner_report["stop_threshold"] = None
     return {
+        "benchmark": "ogbench",
         "env_name": env_name,
         "preset": preset_name,
         "planner_kind": (
@@ -541,6 +675,7 @@ def evaluate_ogbench(
         "max_steps": max_steps,
         "seed": seed,
         "task_ids": list(task_ids),
+        "reset_identity_protocol": OGBENCH_RESET_IDENTITY_PROTOCOL,
         "reference_cache": (
             str(Path(reference_cache).resolve()) if reference_cache is not None else None
         ),

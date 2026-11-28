@@ -518,7 +518,7 @@ class BenchmarkDatasetTests(unittest.TestCase):
 
 
 class BenchmarkEnvironmentTests(unittest.TestCase):
-    def test_ogbench_reset_goal_cache_and_success_step(self) -> None:
+    def test_ogbench_reset_reencodes_goal_and_success_step(self) -> None:
         environment = FakeOGBenchEnvironment()
         encoder = Mock(side_effect=encode_images)
         adapter = OGBenchLatentEnvironment(environment, encoder)
@@ -528,7 +528,7 @@ class BenchmarkEnvironmentTests(unittest.TestCase):
         self.assertEqual(environment.reset_options, {"task_id": 2, "render_goal": True})
         self.assertEqual(encoder.call_count, 2)
         adapter.reset(seed=5, task_id=2)
-        self.assertEqual(encoder.call_count, 3)
+        self.assertEqual(encoder.call_count, 4)
         result = adapter.step(torch.zeros(5))
         self.assertTrue(result.done)
         self.assertTrue(result.success)

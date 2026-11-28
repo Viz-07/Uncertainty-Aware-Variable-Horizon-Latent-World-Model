@@ -5,6 +5,7 @@ import hashlib
 import json
 import math
 import time
+from collections.abc import Mapping
 from contextlib import nullcontext
 from dataclasses import asdict, replace
 from pathlib import Path
@@ -540,6 +541,233 @@ def run_eval_tdmpc2_metaworld(args: argparse.Namespace) -> dict[str, object]:
     return report
 
 
+def _merge_comparison_runs(runs: list[Mapping[str, Any]]) -> dict[str, Any]:
+    reports: list[Mapping[str, Any]] = []
+    seeds: set[Any] = set()
+    run_keys: set[Any] = set()
+    episode_keys: set[tuple[Any, Any, Any]] = set()
+    for run in runs:
+        key = run.get("key")
+        if key is not None:
+            if key in run_keys:
+                raise ValueError(f"comparison sweep contains duplicate run key {key!r}")
+            run_keys.add(key)
+        nested = run.get("report")
+        if not isinstance(nested, dict) or not isinstance(nested.get("results"), list):
+            raise TypeError("selected sweep run has no completed evaluation report")
+        if not nested["results"]:
+            raise ValueError("selected sweep run has no episode results")
+        wrapper_seed = run.get("seed")
+        nested_seed = nested.get("seed")
+        if (
+            wrapper_seed is not None
+            and nested_seed is not None
+            and wrapper_seed != nested_seed
+        ):
+            raise ValueError("selected sweep run has conflicting wrapper and report seeds")
+        seed = wrapper_seed if wrapper_seed is not None else nested_seed
+        if seed is None:
+            raise ValueError("selected sweep run is missing its evaluation seed")
+        seeds.add(seed)
+        reports.append(nested)
+    if len(seeds) != 1:
+        raise ValueError("merged comparison runs must share exactly one evaluation seed")
+    seed = next(iter(seeds))
+    merged = dict(reports[0])
+    identity_fields = (
+        "benchmark",
+        "env_name",
+        "reset_identity_protocol",
+        "environment_version_match",
+    )
+    merged_results: list[Any] = []
+    for nested in reports:
+        if nested.get("baseline_id") != "tdmpc2":
+            raise ValueError("merged comparison runs must all be TD-MPC2 reports")
+        for field in identity_fields:
+            if field in merged and nested.get(field) != merged[field]:
+                raise ValueError(
+                    f"merged comparison runs disagree on {field}"
+                )
+        for row in nested["results"]:
+            if not isinstance(row, Mapping):
+                raise TypeError("comparison episode results must be objects")
+            task = row.get("task_id") if row.get("task_id") is not None else row.get("task")
+            episode = row.get("episode")
+            reset_seed = row.get("reset_seed")
+            if task is None or episode is None or reset_seed is None:
+                raise ValueError("comparison episode is missing its identity")
+            episode_key = (task, episode, reset_seed)
+            if episode_key in episode_keys:
+                raise ValueError("merged comparison reports contain duplicate episodes")
+            episode_keys.add(episode_key)
+            merged_results.append(row)
+    merged["seed"] = seed
+    merged["results"] = merged_results
+    merged["episodes"] = len(merged_results)
+    first_episode: dict[Any, int] = {}
+    for row in merged_results:
+        task = row.get("task_id") if row.get("task_id") is not None else row.get("task")
+        episode = int(row["episode"])
+        if task not in first_episode or episode < first_episode[task]:
+            first_episode[task] = episode
+    task_order = sorted(first_episode, key=first_episode.__getitem__)
+    if all(row.get("task_id") is not None for row in merged_results):
+        merged["task_ids"] = task_order
+    else:
+        merged["tasks"] = task_order
+    return {"seed": seed, "report": merged}
+
+
+def _load_comparison_report_snapshot(
+    path: str | Path,
+) -> tuple[Mapping[str, Any], dict[str, object]]:
+    artifact = Path(path)
+    before = artifact.stat()
+    raw = artifact.read_bytes()
+    after = artifact.stat()
+    identity_fields = (
+        before.st_dev,
+        before.st_ino,
+        before.st_size,
+        before.st_mtime_ns,
+        before.st_ctime_ns,
+    )
+    after_fields = (
+        after.st_dev,
+        after.st_ino,
+        after.st_size,
+        after.st_mtime_ns,
+        after.st_ctime_ns,
+    )
+    if identity_fields != after_fields:
+        raise ValueError("comparison report changed while it was being read")
+    payload = json.loads(raw)
+    if not isinstance(payload, Mapping):
+        raise TypeError("comparison report must be a JSON object")
+    return payload, {
+        "kind": "file",
+        "path": str(artifact.resolve()),
+        "size": len(raw),
+        "mtime_ns": before.st_mtime_ns,
+        "sha256": hashlib.sha256(raw).hexdigest(),
+    }
+
+
+def _select_comparison_report(
+    payload: Mapping[str, Any],
+    sweep_key: str | None,
+    *,
+    merge_runs: bool = False,
+) -> dict[str, Any]:
+    if isinstance(payload.get("results"), list):
+        if sweep_key is not None:
+            raise ValueError(
+                "sweep key was supplied for a standalone comparison report"
+            )
+        return payload
+    runs = payload.get("runs")
+    if not isinstance(runs, list):
+        raise TypeError(
+            "comparison input must be a standalone report or a sweep report"
+        )
+    if sweep_key is None:
+        eligible = [
+            run
+            for run in runs
+            if isinstance(run, Mapping)
+            and isinstance(run.get("report"), dict)
+            and isinstance(run["report"].get("results"), list)
+            and run["report"]["results"]
+        ]
+        if len(eligible) == 1:
+            run = eligible[0]
+        elif merge_runs and len(eligible) > 1:
+            return _merge_comparison_runs(eligible)
+        else:
+            raise ValueError("sweep key is required unless exactly one run is complete")
+    else:
+        matches = []
+        for run in runs:
+            if not isinstance(run, Mapping):
+                continue
+            selectors = {run.get("key")}
+            if run.get("preset") is not None and run.get("seed") is not None:
+                preset = str(run["preset"])
+                seed = int(run["seed"])
+                selectors.update(
+                    {
+                        f"{preset}:{seed}",
+                        f"{preset}/seed-{seed}",
+                    }
+                )
+            if merge_runs and run.get("seed") is not None:
+                selectors.add(f"seed-{run['seed']}")
+            if sweep_key in selectors:
+                matches.append(run)
+        if not matches:
+            raise ValueError(
+                f"sweep key {sweep_key!r} did not identify any runs"
+            )
+        if len(matches) == 1:
+            run = matches[0]
+        elif merge_runs:
+            return _merge_comparison_runs(matches)
+        else:
+            raise ValueError(
+                f"sweep key {sweep_key!r} did not identify exactly one run"
+            )
+    nested = run.get("report")
+    if not isinstance(nested, dict) or not isinstance(nested.get("results"), list):
+        raise TypeError("selected sweep run has no completed evaluation report")
+    return {"seed": run.get("seed"), "report": nested}
+
+
+def run_audit_tdmpc2_comparison(args: argparse.Namespace) -> dict[str, object]:
+    from .compute_matching import audit_cross_representation_reports
+
+    output_path = Path(args.output).resolve()
+    input_paths = (
+        Path(args.learned_report).resolve(),
+        Path(args.baseline_report).resolve(),
+    )
+    if output_path in input_paths:
+        raise ValueError("audit output must not overwrite an input report")
+    learned_payload, learned_identity = _load_comparison_report_snapshot(
+        args.learned_report
+    )
+    baseline_payload, baseline_identity = _load_comparison_report_snapshot(
+        args.baseline_report
+    )
+    learned = _select_comparison_report(
+        learned_payload, args.learned_sweep_key
+    )
+    baseline = _select_comparison_report(
+        baseline_payload, args.baseline_sweep_key, merge_runs=True
+    )
+    audit = audit_cross_representation_reports(learned, baseline)
+    report: dict[str, object] = {
+        "baseline_id": "tdmpc2",
+        "audit_type": "cross_representation_reset_goal_identity",
+        "learned_report": str(Path(args.learned_report).resolve()),
+        "baseline_report": str(Path(args.baseline_report).resolve()),
+        "learned_report_identity": learned_identity,
+        "baseline_report_identity": baseline_identity,
+        "learned_sweep_key": args.learned_sweep_key,
+        "baseline_sweep_key": args.baseline_sweep_key,
+        "reset_goal_audit": audit,
+        "paired_sweep_supported": False,
+        "scientific_status": "identity_audit_only_not_a_scientific_comparison",
+    }
+    _write_json_report(report, args.output)
+    if not audit["passed"]:
+        raise ValueError(
+            "cross-representation identity audit failed: "
+            + "; ".join(audit["errors"][:5])
+        )
+    return report
+
+
 def run_validate(args: argparse.Namespace) -> dict[str, object]:
     if args.batch_size < 1 or args.num_workers < 0:
         raise ValueError("batch-size must be positive; num-workers nonnegative")
@@ -955,7 +1183,7 @@ def run_generate_metaworld_data(args: argparse.Namespace) -> dict[str, object]:
 def run_cache_metaworld(args: argparse.Namespace) -> dict[str, object]:
     from .benchmarks.metaworld import (
         METAWORLD_TRAIN13,
-        build_metaworld_goal_latents,
+        build_metaworld_goal_artifact,
         build_metaworld_raw_latent_cache,
     )
     from .encoder import CrossAttentionPooler, PatchLatentEncoder
@@ -1075,7 +1303,7 @@ def run_cache_metaworld(args: argparse.Namespace) -> dict[str, object]:
         calibration_fraction=args.calibration_fraction,
         split_seed=args.seed,
     )
-    goals = build_metaworld_goal_latents(
+    goal_artifact = build_metaworld_goal_artifact(
         args.raw_dir,
         encoder,
         tasks,
@@ -1085,7 +1313,7 @@ def run_cache_metaworld(args: argparse.Namespace) -> dict[str, object]:
     goal_path = Path(args.goal_output)
     goal_path.parent.mkdir(parents=True, exist_ok=True)
     temporary_goal_path = goal_path.with_suffix(goal_path.suffix + ".tmp")
-    torch.save(goals, temporary_goal_path)
+    torch.save(goal_artifact, temporary_goal_path)
     temporary_goal_path.replace(goal_path)
     temporary_metadata_path = metadata_path.with_suffix(".json.tmp")
     temporary_metadata_path.write_text(
@@ -1099,7 +1327,10 @@ def run_cache_metaworld(args: argparse.Namespace) -> dict[str, object]:
         "cache": str(cache_path.resolve()),
         "manifest": asdict(manifest),
         "goal_latents": str(goal_path.resolve()),
-        "goal_counts": {task: int(goal.shape[0]) for task, goal in goals.items()},
+        "goal_counts": {
+            task: int(goal.shape[0])
+            for task, goal in goal_artifact["latents"].items()
+        },
         "resume": resume,
     }
 
@@ -1361,6 +1592,9 @@ def run_eval_metaworld(args: argparse.Namespace) -> dict[str, object]:
         seed=args.seed,
         device=device,
         max_reference_states=args.max_reference_states,
+        environment_version_match=getattr(
+            args, "environment_version_match", "unverified_metaworld_v3"
+        ),
         **_evaluation_bootstrap_options(args),
     )
     report["checkpoint"] = str(Path(args.checkpoint).resolve())
@@ -1786,6 +2020,11 @@ def run_sweep(args: argparse.Namespace) -> dict[str, object]:
         raise ValueError(f"unknown experiment presets: {sorted(unknown_presets)}")
     assignments = _resolve_sweep_checkpoints(args, presets, seeds)
     validation_evidence = _resolve_sweep_validation_reports(args, assignments)
+    environment_version_match = (
+        getattr(args, "environment_version_match", "unverified_metaworld_v3")
+        if args.benchmark == "metaworld"
+        else None
+    )
     signature = {
         "benchmark": args.benchmark,
         "artifacts": {
@@ -1821,6 +2060,7 @@ def run_sweep(args: argparse.Namespace) -> dict[str, object]:
             if args.benchmark == "metaworld"
             else None
         ),
+        "environment_version_match": environment_version_match,
         "task_ids": list(args.task_ids) if args.benchmark == "ogbench" else None,
         "presets": list(presets),
         "seeds": list(seeds),
@@ -1959,6 +2199,7 @@ def run_sweep(args: argparse.Namespace) -> dict[str, object]:
                         device=device,
                         max_reference_states=args.max_reference_states,
                         measure_flops=args.measure_flops,
+                        environment_version_match=environment_version_match,
                         **_evaluation_bootstrap_options(args),
                     )
             total_flops = (
@@ -2135,6 +2376,17 @@ def main() -> None:
     sweep_tdmpc2.add_argument("--resume", action="store_true")
     sweep_tdmpc2.add_argument("--output", required=True)
     sweep_tdmpc2.set_defaults(handler=run_tdmpc2_sweep)
+
+    audit_tdmpc2 = subparsers.add_parser(
+        "audit-tdmpc2-comparison",
+        help="audit reset/goal identity before comparing learned and TD-MPC2 reports",
+    )
+    audit_tdmpc2.add_argument("--learned-report", required=True)
+    audit_tdmpc2.add_argument("--baseline-report", required=True)
+    audit_tdmpc2.add_argument("--learned-sweep-key")
+    audit_tdmpc2.add_argument("--baseline-sweep-key")
+    audit_tdmpc2.add_argument("--output", required=True)
+    audit_tdmpc2.set_defaults(handler=run_audit_tdmpc2_comparison)
 
     train_pooler = subparsers.add_parser(
         "train-pooler",
@@ -2445,7 +2697,10 @@ def main() -> None:
     eval_metaworld.add_argument(
         "--goal-latents",
         required=True,
-        help="trusted .pt file mapping tasks to goal latents shaped [N, D] or [episodes, N, D]",
+        help=(
+            "trusted .pt goal artifact with format_version=1, task-mapped latents "
+            "shaped [N, D] or [episodes, N, D], and matching raw observations"
+        ),
     )
     eval_metaworld.add_argument("--reference-cache")
     eval_metaworld.add_argument("--preset", default="adaptive_dual")
@@ -2469,6 +2724,12 @@ def main() -> None:
     eval_metaworld.add_argument("--wall-budget-per-plan", type=float)
     eval_metaworld.add_argument("--bootstrap-resamples", type=int, default=1000)
     eval_metaworld.add_argument("--bootstrap-confidence", type=float, default=0.95)
+    eval_metaworld.add_argument(
+        "--environment-version-match",
+        choices=("verified", "unverified_metaworld_v3"),
+        default="unverified_metaworld_v3",
+        help="assert only a Meta-World V3-matched checkpoint can be marked verified",
+    )
     eval_metaworld.add_argument("--device", default="auto")
     eval_metaworld.set_defaults(handler=run_eval_metaworld)
 
@@ -2557,6 +2818,12 @@ def main() -> None:
     sweep.add_argument("--pooler-heads", type=int, default=8)
     sweep.add_argument("--pooler-layers", type=int, default=2)
     sweep.add_argument("--encoder-dtype", default="float32")
+    sweep.add_argument(
+        "--environment-version-match",
+        choices=("verified", "unverified_metaworld_v3"),
+        default="unverified_metaworld_v3",
+        help="Meta-World V3 checkpoint compatibility status used in the sweep signature",
+    )
     sweep.add_argument("--device", default="auto")
     sweep.set_defaults(handler=run_sweep)
     args = parser.parse_args()

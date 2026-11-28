@@ -16,7 +16,12 @@ from worldmodels.__main__ import (
     run_eval_ogbench_curve,
     run_sweep,
 )
-from worldmodels.benchmarks.ogbench import evaluate_ogbench
+from worldmodels.benchmarks.ogbench import (
+    OGBenchLatentEnvironment,
+    evaluate_ogbench,
+    ogbench_reset_identity,
+    reset_ogbench_environment,
+)
 from worldmodels.checkpoint import save_checkpoint
 from worldmodels.config import ModelConfig
 from worldmodels.model import JumpPredictor
@@ -37,17 +42,111 @@ class TinyOGBenchEnvironment:
             low=np.array([-1.0, -1.0], dtype=np.float32),
             high=np.array([1.0, 1.0], dtype=np.float32),
         )
-        self.data = SimpleNamespace(qpos=np.zeros(2, dtype=np.float32))
+        self._data = SimpleNamespace(
+            qpos=np.zeros(2, dtype=np.float32),
+            mocap_pos=np.zeros((1, 3), dtype=np.float64),
+            mocap_quat=np.array([[1.0, 0.0, 0.0, 0.0]], dtype=np.float64),
+        )
+        self._cube_target_mocap_ids = np.array([0], dtype=np.int64)
 
     def reset(self, *, seed: int, options: dict) -> tuple[torch.Tensor, dict]:
         self.task_ids.append(options["task_id"])
         observation = torch.zeros(8, 8, 3, dtype=torch.uint8)
-        return observation, {"goal": observation.clone()}
+        self._data.mocap_pos[0] = [0.0, 0.1 * int(options["task_id"]), 0.02]
+        goal_rendered = torch.full(
+            (8, 8, 3),
+            128 + int(options["task_id"]),
+            dtype=torch.uint8,
+        )
+        return observation, {
+            "qpos": np.array([seed, options["task_id"]], dtype=np.float32),
+            "qvel": np.zeros(2, dtype=np.float32),
+            "goal": np.array([options["task_id"], 1.0], dtype=np.float32),
+            "goal_rendered": goal_rendered,
+        }
 
     def step(self, action) -> tuple[torch.Tensor, float, bool, bool, dict]:
-        self.data.qpos = self.data.qpos + np.asarray(action, dtype=np.float32)
+        self._data.qpos = self._data.qpos + np.asarray(action, dtype=np.float32)
         observation = torch.zeros(8, 8, 3, dtype=torch.uint8)
         return observation, 1.0, False, False, {"success": True}
+
+    def close(self) -> None:
+        self.closed = True
+
+
+class TinyNoisyGoalEnvironment(TinyOGBenchEnvironment):
+    def reset(self, *, seed: int, options: dict) -> tuple[torch.Tensor, dict]:
+        observation, info = super().reset(seed=seed, options=options)
+        self._data.mocap_pos[0, 1] += seed * 0.001
+        info["goal_rendered"] = torch.full(
+            (8, 8, 3),
+            128 + seed,
+            dtype=torch.uint8,
+        )
+        return observation, info
+
+
+class TinyNavigationEnvironment:
+    def __init__(self, ob_type: str) -> None:
+        self.ob_type = ob_type
+        self.data = SimpleNamespace(
+            qpos=np.zeros(2, dtype=np.float64),
+            qvel=np.zeros(2, dtype=np.float64),
+        )
+        self.cur_goal_xy = np.zeros(2, dtype=np.float64)
+
+    def reset(self, *, seed: int, options: dict) -> tuple[np.ndarray, dict]:
+        self.data.qpos = np.random.uniform(size=2)
+        self.data.qvel = np.random.uniform(size=2)
+        self.cur_goal_xy = np.random.uniform(size=2)
+        goal = (
+            self.cur_goal_xy.copy()
+            if self.ob_type == "states"
+            else np.zeros((8, 8, 3), dtype=np.uint8)
+        )
+        observation = self.data.qpos.copy() if self.ob_type == "states" else goal
+        return observation, {"goal": goal}
+
+
+class TinyStochasticNavigationEnvironment:
+    def __init__(self) -> None:
+        self.action_space = SimpleNamespace(
+            shape=(2,),
+            low=np.array([-1.0, -1.0], dtype=np.float32),
+            high=np.array([1.0, 1.0], dtype=np.float32),
+        )
+        self.data = SimpleNamespace(
+            qpos=np.zeros(2, dtype=np.float64),
+            qvel=np.zeros(2, dtype=np.float64),
+        )
+        self.cur_goal_xy = np.zeros(2, dtype=np.float64)
+        self.history = []
+        self.noise_history = []
+        self.closed = False
+
+    def reset(self, *, seed: int, options: dict) -> tuple[torch.Tensor, dict]:
+        self.data.qpos = np.random.uniform(size=2)
+        self.data.qvel = np.random.uniform(size=2)
+        self.cur_goal_xy = np.random.uniform(size=2)
+        self.history = []
+        self.noise_history = []
+        observation = torch.zeros(8, 8, 3, dtype=torch.uint8)
+        goal_rendered = torch.full(
+            (8, 8, 3), int(255 * self.cur_goal_xy[0]), dtype=torch.uint8
+        )
+        return observation, {
+            "goal": self.cur_goal_xy.copy(),
+            "goal_rendered": goal_rendered,
+        }
+
+    def step(self, action) -> tuple[torch.Tensor, float, bool, bool, dict]:
+        self.data.qpos += np.asarray(action, dtype=np.float64)
+        noise = np.random.normal(size=2)
+        self.noise_history.append(noise.copy())
+        self.data.qpos += noise
+        self.history.append(self.data.qpos.copy())
+        observation = torch.zeros(8, 8, 3, dtype=torch.uint8)
+        return observation, 1.0, False, False, {"success": False}
 
     def close(self) -> None:
         self.closed = True
@@ -101,7 +200,25 @@ class OGBenchEvaluationTests(unittest.TestCase):
         )
         self.assertEqual(len(report["results"]), 3)
         self.assertEqual([item["reset_seed"] for item in report["results"]], [7, 8, 9])
-        self.assertEqual(len({item["initial_latent_sha256"] for item in report["results"]}), 1)
+        self.assertEqual(report["benchmark"], "ogbench")
+        self.assertEqual(
+            report["reset_identity_protocol"],
+            "ogbench_privileged_reset_state_and_simulator_goal_targets_with_seeded_numpy_noise",
+        )
+        self.assertEqual(
+            len({item["initial_environment_sha256"] for item in report["results"]}),
+            3,
+        )
+        self.assertEqual(
+            len({item["goal_environment_sha256"] for item in report["results"]}),
+            2,
+        )
+        self.assertEqual(
+            len({item["initial_latent_sha256"] for item in report["results"]}), 1
+        )
+        self.assertEqual(
+            len({item["goal_latent_sha256"] for item in report["results"]}), 2
+        )
         self.assertEqual(report["summary"]["planning_calls"], 1.0)
         self.assertGreater(report["summary"]["mean_predictor_flops"], 0)
         self.assertTrue(all(item["predictor_flops"] > 0 for item in report["results"]))
@@ -117,6 +234,132 @@ class OGBenchEvaluationTests(unittest.TestCase):
         self.assertTrue(report["stop_threshold_is_infinite"])
         self.assertFalse(report["uses_stop_threshold"])
         self.assertFalse(report["stop_threshold_applied"])
+
+    def test_reset_identity_uses_simulator_targets_and_ignores_rendering_and_control(
+        self,
+    ) -> None:
+        environment = TinyOGBenchEnvironment()
+        _, first_info = environment.reset(seed=7, options={"task_id": 1})
+        first = ogbench_reset_identity(environment, first_info)
+        second_info = {
+            **first_info,
+            "control": np.full(7, 99.0, dtype=np.float64),
+            "goal": np.full((8, 8, 3), 255, dtype=np.uint8),
+            "goal_rendered": np.full((8, 8, 3), 1, dtype=np.uint8),
+        }
+        second = ogbench_reset_identity(environment, second_info)
+        self.assertEqual(first, second)
+        environment._data.mocap_pos[0, 1] += 0.1
+        changed_goal = ogbench_reset_identity(environment, second_info)
+        self.assertEqual(first[0], changed_goal[0])
+        self.assertNotEqual(first[1], changed_goal[1])
+
+    def test_navigation_identity_seeds_global_noise_and_restores_rng(self) -> None:
+        np.random.seed(99)
+        numpy_state = np.random.get_state()
+        identities = []
+        for ob_type in ("states", "pixels"):
+            environment = TinyNavigationEnvironment(ob_type)
+            _, info = reset_ogbench_environment(
+                environment,
+                seed=7,
+                options={"task_id": 1},
+            )
+            identities.append(ogbench_reset_identity(environment, info))
+        restored_state = np.random.get_state()
+        self.assertEqual(restored_state[0], numpy_state[0])
+        np.testing.assert_array_equal(restored_state[1], numpy_state[1])
+        self.assertEqual(restored_state[2:], numpy_state[2:])
+        self.assertEqual(identities[0], identities[1])
+        self.assertTrue(all(value is not None for value in identities[0]))
+
+        environment = TinyNavigationEnvironment("states")
+        _, info = reset_ogbench_environment(environment, seed=8, options={})
+        changed = ogbench_reset_identity(environment, info)
+        self.assertNotEqual(identities[0][0], changed[0])
+        self.assertNotEqual(identities[0][1], changed[1])
+
+    def test_episode_scoped_numpy_rng_makes_stochastic_steps_reproducible(self) -> None:
+        config = ModelConfig(
+            latent_tokens=2,
+            latent_dim=4,
+            action_dim=2,
+            max_horizon=2,
+            model_dim=8,
+            action_heads=2,
+            action_layers=1,
+            predictor_layers=1,
+        )
+
+        model = JumpPredictor(config)
+
+        def evaluate(environment):
+            return evaluate_ogbench(
+                model,
+                TinyLatentEncoder(),
+                "visual-antmaze-medium-v0",
+                preset_name="one_step_mpc_5",
+                planner_overrides={
+                    "candidates": 4,
+                    "iterations": 1,
+                    "elites": 2,
+                    "execute_steps": 1,
+                    "min_trusted_steps": 0,
+                    "uncertainty_penalty": 0.0,
+                },
+                episodes=2,
+                max_steps=2,
+                seed=7,
+                env_factory=lambda name: environment,
+                bootstrap_resamples=10,
+            )
+
+        np.random.seed(99)
+        numpy_state = np.random.get_state()
+        first_environment = TinyStochasticNavigationEnvironment()
+        evaluate(first_environment)
+        restored_state = np.random.get_state()
+        self.assertEqual(restored_state[0], numpy_state[0])
+        np.testing.assert_array_equal(restored_state[1], numpy_state[1])
+        self.assertEqual(restored_state[2:], numpy_state[2:])
+
+        np.random.seed(123)
+        np.random.random(100)
+        second_environment = TinyStochasticNavigationEnvironment()
+        evaluate(second_environment)
+        np.testing.assert_allclose(
+            np.asarray(first_environment.history),
+            np.asarray(second_environment.history),
+            rtol=0.0,
+            atol=0.0,
+        )
+        saved_state = np.random.get_state()
+        try:
+            np.random.seed(8)
+            for _ in range(3):
+                np.random.uniform(size=2)
+            expected_noise = np.random.normal(size=(2, 2))
+        finally:
+            np.random.set_state(saved_state)
+        np.testing.assert_allclose(
+            np.asarray(first_environment.noise_history),
+            expected_noise,
+            rtol=0.0,
+            atol=0.0,
+        )
+
+    def test_noisy_task_goals_are_reencoded_for_each_reset(self) -> None:
+        environment = OGBenchLatentEnvironment(
+            TinyNoisyGoalEnvironment(),
+            TinyLatentEncoder(),
+        )
+        _, first_goal = environment.reset(seed=7, task_id=1)
+        first_goal_identity = environment.last_goal_environment_sha256
+        _, second_goal = environment.reset(seed=8, task_id=1)
+        self.assertNotEqual(
+            first_goal_identity, environment.last_goal_environment_sha256
+        )
+        self.assertFalse(torch.equal(first_goal, second_goal))
 
     def test_simulator_oracle_reports_exact_rollout_compute(self) -> None:
         config = ModelConfig(
@@ -377,6 +620,7 @@ class SweepCommandTests(unittest.TestCase):
             env="visual-cube-single-play-v0",
             tasks=["reach-v3"],
             goal_latents=str(goal_file),
+            environment_version_match="unverified_metaworld_v3",
             reference_cache=None,
             presets=["adaptive_aleatoric"],
             seeds=[0, 1, 2, 3, 4],
@@ -781,6 +1025,7 @@ class SweepCommandTests(unittest.TestCase):
         )
         with tempfile.TemporaryDirectory() as directory:
             args = self.make_args(Path(directory), "metaworld")
+            args.environment_version_match = "verified"
             args.seeds = [3]
             args.presets = ["adaptive_dual"]
             save_checkpoint(
@@ -839,7 +1084,13 @@ class SweepCommandTests(unittest.TestCase):
             self.assertEqual(evaluate.call_args.args[2], ["reach-v3"])
             self.assertEqual(evaluate.call_args.args[3], args.goal_latents)
             self.assertEqual(evaluate.call_args.kwargs["seed"], 3)
+            self.assertEqual(
+                evaluate.call_args.kwargs["environment_version_match"], "verified"
+            )
             self.assertEqual(result["signature"]["benchmark"], "metaworld")
+            self.assertEqual(
+                result["signature"]["environment_version_match"], "verified"
+            )
             self.assertEqual(result["summary"]["adaptive_dual"]["seed_count"], 1)
             self.assertGreater(result["runs"][0]["total_flops"], 0)
             self.assertEqual(

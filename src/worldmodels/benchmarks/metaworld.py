@@ -13,7 +13,7 @@ import torch
 from torch import Tensor
 
 from ..cache import CacheManifest, load_cache_manifest, save_trajectory_cache
-from ..compute_matching import latent_fingerprint
+from ..compute_matching import latent_fingerprint, value_fingerprint
 from ..data import Trajectory
 from ..evaluation import (
     clustered_episode_confidence_intervals,
@@ -417,19 +417,39 @@ def build_metaworld_raw_latent_cache(
     )
 
 
-def build_metaworld_goal_latents(
+def metaworld_reset_identity(
+    env: Any, observation: Any
+) -> tuple[str, str | None]:
+    unwrapped = getattr(env, "unwrapped", env)
+    identity = {"observation": torch.as_tensor(observation).detach().cpu()}
+    simulator_data = getattr(unwrapped, "data", None)
+    for field in ("qpos", "qvel"):
+        value = getattr(simulator_data, field, None)
+        if value is not None:
+            identity[field] = torch.as_tensor(value).detach().cpu()
+    goal_position = getattr(unwrapped, "_get_pos_goal", None)
+    goal_identity = (
+        value_fingerprint(torch.as_tensor(goal_position()).detach().cpu())
+        if callable(goal_position)
+        else None
+    )
+    return value_fingerprint(identity), goal_identity
+
+
+def build_metaworld_goal_artifact(
     raw_dir: str | Path,
     encoder: Callable[[Tensor], Tensor],
     task_names: Sequence[str],
     *,
     batch_size: int = 64,
     max_episodes_per_task: int | None = None,
-) -> dict[str, Tensor]:
+) -> dict[str, Any]:
     if max_episodes_per_task is not None and max_episodes_per_task < 1:
         raise ValueError("max-episodes-per-task must be positive")
     root = Path(raw_dir)
     batch_encoder = rgb_batch_encoder(encoder)
-    goals = {}
+    latents: dict[str, Tensor] = {}
+    observations: dict[str, Tensor] = {}
     for task in task_names:
         frames = []
         paths = sorted((root / task).glob("episode_*.npz"))
@@ -441,8 +461,31 @@ def build_metaworld_goal_latents(
                     frames.append(payload["observations"][-1])
         if not frames:
             raise ValueError(f"no successful goal episodes for Meta-World task {task}")
-        goals[task] = encode_observations(np.stack(frames), batch_encoder, batch_size)
-    return goals
+        stacked = np.stack(frames)
+        observations[task] = torch.from_numpy(stacked)
+        latents[task] = encode_observations(stacked, batch_encoder, batch_size)
+    return {
+        "format_version": 1,
+        "latents": latents,
+        "observations": observations,
+    }
+
+
+def build_metaworld_goal_latents(
+    raw_dir: str | Path,
+    encoder: Callable[[Tensor], Tensor],
+    task_names: Sequence[str],
+    *,
+    batch_size: int = 64,
+    max_episodes_per_task: int | None = None,
+) -> dict[str, Tensor]:
+    return build_metaworld_goal_artifact(
+        raw_dir,
+        encoder,
+        task_names,
+        batch_size=batch_size,
+        max_episodes_per_task=max_episodes_per_task,
+    )["latents"]
 
 
 def iter_metaworld_dataset_trajectories(
@@ -519,6 +562,11 @@ class MetaWorldLatentEnvironment(GymnasiumLatentEnvironment):
         )
         super().__init__(env, observation_encoder, stop_on_success=stop_on_success)
         self.use_render = use_render
+        self.last_initial_observation_sha256: str | None = None
+        self.last_goal_observation_sha256: str | None = None
+        self.last_initial_environment_sha256: str | None = None
+        self.last_goal_environment_sha256: str | None = None
+        self.last_goal_provenance_verified = False
 
     def _encode(self, observation: Any) -> Tensor:
         if not self.use_render:
@@ -536,16 +584,39 @@ class MetaWorldLatentEnvironment(GymnasiumLatentEnvironment):
         goal_encoder: Callable[[Any], Tensor] | None = None,
     ) -> tuple[Tensor, Tensor]:
         observation, _ = self.env.reset(seed=seed)
+        (
+            self.last_initial_environment_sha256,
+            self.last_goal_environment_sha256,
+        ) = metaworld_reset_identity(self.env, observation)
+        self.last_initial_observation_sha256 = (
+            self.last_initial_environment_sha256
+        )
+        self.last_goal_observation_sha256 = (
+            value_fingerprint(goal_observation)
+            if goal_observation is not None
+            else None
+        )
+        self.last_goal_provenance_verified = False
         initial_latent = self._encode(observation)
-        if goal_latent is not None:
-            goal = torch.as_tensor(goal_latent)
-        elif goal_observation is not None and goal_encoder is not None:
+        if goal_latent is None:
+            if goal_observation is None or goal_encoder is None:
+                raise ValueError(
+                    "Meta-World has no generic goal-image API; provide goal_latent or "
+                    "goal_observation with goal_encoder"
+                )
             goal = goal_encoder(goal_observation)
+            self.last_goal_provenance_verified = True
         else:
-            raise ValueError(
-                "Meta-World has no generic goal-image API; provide goal_latent or "
-                "goal_observation with goal_encoder"
-            )
+            goal = torch.as_tensor(goal_latent)
+            if goal_observation is not None and goal_encoder is not None:
+                encoded_goal = goal_encoder(goal_observation)
+                if not isinstance(encoded_goal, Tensor) or not torch.equal(
+                    goal.detach().cpu(), encoded_goal.detach().cpu()
+                ):
+                    raise ValueError(
+                        "goal_latent does not exactly match goal_observation"
+                    )
+                self.last_goal_provenance_verified = True
         if not isinstance(goal, Tensor) or goal.ndim != 2:
             raise ValueError("goal encoder must return a latent with shape [N, D]")
         if goal.shape != initial_latent.shape:
@@ -562,6 +633,7 @@ def evaluate_metaworld(
     task_names: Sequence[str],
     goal_latents: Mapping[str, Tensor] | Sequence[Tensor] | str | Path,
     *,
+    goal_encoder: Callable[[Any], Tensor] | None = None,
     reference_cache: str | Path | None = None,
     preset_name: str = "adaptive_dual",
     planner_overrides: dict[str, Any] | None = None,
@@ -578,12 +650,27 @@ def evaluate_metaworld(
     bootstrap_resamples: int = 1000,
     bootstrap_confidence: float = 0.95,
     wall_budget_per_plan: float | None = None,
+    episode_indices: Sequence[int] | None = None,
+    environment_version_match: str = "unverified_metaworld_v3",
 ) -> dict[str, Any]:
     if episodes < 1 or max_steps < 1:
         raise ValueError("episodes and max-steps must be positive")
     tasks = tuple(task_names)
     if not tasks or len(set(tasks)) != len(tasks):
         raise ValueError("at least one unique Meta-World task is required")
+    if environment_version_match not in {
+        "verified",
+        "unverified_metaworld_v3",
+    }:
+        raise ValueError("unsupported Meta-World environment version status")
+    if episode_indices is None:
+        episode_indices = tuple(range(episodes))
+    else:
+        episode_indices = tuple(int(index) for index in episode_indices)
+        if len(episode_indices) != episodes:
+            raise ValueError("episode-indices must contain exactly episodes entries")
+        if len(set(episode_indices)) != episodes:
+            raise ValueError("episode-indices must be unique")
     preset = get_preset(preset_name, planner_overrides=planner_overrides)
     if preset.use_manifold and reference_cache is None:
         raise ValueError("this preset requires a reference cache for manifold drift")
@@ -595,12 +682,33 @@ def evaluate_metaworld(
             map_location="cpu",
             weights_only=True,
         )
+    goal_observations: Mapping[str, Any] | None = None
+    if (
+        isinstance(goal_source, Mapping)
+        and goal_source.get("format_version") == 1
+        and isinstance(goal_source.get("latents"), Mapping)
+        and isinstance(goal_source.get("observations"), Mapping)
+    ):
+        observations_source = goal_source["observations"]
+        missing_observations = [task for task in tasks if task not in observations_source]
+        if missing_observations:
+            raise ValueError(
+                "missing goal observations for tasks: "
+                + ", ".join(missing_observations)
+            )
+        goal_observations = {
+            task: torch.as_tensor(observations_source[task]).detach().cpu()
+            for task in tasks
+        }
+        goal_source = goal_source["latents"]
     if isinstance(goal_source, Mapping):
         missing = [task for task in tasks if task not in goal_source]
         if missing:
             raise ValueError(f"missing goal latents for tasks: {', '.join(missing)}")
         goals = {task: torch.as_tensor(goal_source[task]).detach().cpu() for task in tasks}
     elif isinstance(goal_source, Sequence) and not isinstance(goal_source, Tensor):
+        if goal_observations is not None:
+            raise TypeError("goal observations require a task-mapped goal artifact")
         if len(goal_source) != len(tasks):
             raise ValueError("goal latents must align with the Meta-World task list")
         goals = {
@@ -612,12 +720,37 @@ def evaluate_metaworld(
     expected_shape = (model.config.latent_tokens, model.config.latent_dim)
     for task, goal in goals.items():
         if tuple(goal.shape) == expected_shape:
+            if goal_observations is not None and goal_observations[task].ndim != 3:
+                raise ValueError(
+                    f"goal observations for {task} must have shape [H, W, C] "
+                    "when the latent is unbatched"
+                )
             continue
         if goal.ndim != 3 or tuple(goal.shape[1:]) != expected_shape:
             raise ValueError(
                 f"goal latent for {task} must have shape {expected_shape} or "
                 f"[episodes, {expected_shape[0]}, {expected_shape[1]}], got {tuple(goal.shape)}"
             )
+        if goal_observations is not None and (
+            goal_observations[task].ndim != 4
+            or goal_observations[task].shape[0] != goal.shape[0]
+        ):
+            raise ValueError(
+                f"goal observations for {task} must align with the latent episodes"
+            )
+    if goal_observations is not None and goal_encoder is None:
+        if not use_render:
+            raise ValueError(
+                "goal_encoder is required to verify image goal artifacts with "
+                "state observations"
+            )
+        batch_encoder = rgb_batch_encoder(encoder)
+
+        def goal_encoder(observation: Any) -> Tensor:
+            frame = np.asarray(observation)
+            return encode_observations(
+                frame[None], batch_encoder, batch_size=1
+            )[0]
 
     planner_config = apply_stop_threshold(preset, stop_threshold)
     if wall_budget_per_plan is not None:
@@ -671,20 +804,27 @@ def evaluate_metaworld(
                     config=planner_config,
                     seed=seed + 1000,
                 )
-        for episode_index in range(episodes):
+        for episode_index in episode_indices:
             task = tasks[episode_index % len(tasks)]
             latent_environment = latent_environments[task]
             task_goals = goals[task]
             goal_index = episode_index // len(tasks)
+            goal_observation = None
             if task_goals.ndim == 3:
                 if goal_index >= task_goals.shape[0]:
                     raise ValueError(f"not enough goal episodes for Meta-World task {task}")
                 goal_latent = task_goals[goal_index]
+                if goal_observations is not None:
+                    goal_observation = goal_observations[task][goal_index]
             else:
                 goal_latent = task_goals
+                if goal_observations is not None:
+                    goal_observation = goal_observations[task]
             initial_latent, goal_latent = latent_environment.reset(
                 seed=seed + episode_index,
                 goal_latent=goal_latent,
+                goal_observation=goal_observation,
+                goal_encoder=goal_encoder,
             )
             episode_planner = (
                 oracle_planners[task] if planner is None else planner
@@ -707,6 +847,21 @@ def evaluate_metaworld(
                     "reset_seed": seed + episode_index,
                     "initial_latent_sha256": latent_fingerprint(initial_latent),
                     "goal_latent_sha256": latent_fingerprint(goal_latent),
+                    "initial_observation_sha256": (
+                        latent_environment.last_initial_observation_sha256
+                    ),
+                    "initial_environment_sha256": (
+                        latent_environment.last_initial_environment_sha256
+                    ),
+                    "goal_environment_sha256": (
+                        latent_environment.last_goal_environment_sha256
+                    ),
+                    "goal_observation_sha256": (
+                        latent_environment.last_goal_observation_sha256
+                    ),
+                    "goal_provenance_verified": (
+                        latent_environment.last_goal_provenance_verified
+                    ),
                     **asdict(episode_result),
                 }
             )
@@ -718,6 +873,7 @@ def evaluate_metaworld(
     if infinite_threshold:
         planner_report["stop_threshold"] = None
     return {
+        "benchmark": "metaworld",
         "tasks": list(tasks),
         "preset": preset_name,
         "planner_kind": (
@@ -734,6 +890,10 @@ def evaluate_metaworld(
         and stop_threshold is not None,
         "use_render": use_render,
         "stop_on_success": stop_on_success,
+        "reset_identity_protocol": (
+            "metaworld_v3_privileged_simulator_goal_and_goal_observation_provenance"
+        ),
+        "environment_version_match": environment_version_match,
         "planner_config": planner_report,
         "stop_threshold_is_infinite": infinite_threshold,
         "wall_budget_per_plan": wall_budget_per_plan,

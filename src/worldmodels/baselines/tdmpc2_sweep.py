@@ -23,6 +23,8 @@ from .tdmpc2 import (
 )
 from .tdmpc2_eval import evaluate_tdmpc2_metaworld, evaluate_tdmpc2_ogbench
 
+TDMPC2_SWEEP_FORMAT_VERSION = 2
+
 
 @dataclass(frozen=True)
 class TDMPC2SweepAssignment:
@@ -389,13 +391,34 @@ def summarize_tdmpc2_sweep_runs(
     }
 
 
+def _sweep_episode_indices(
+    assignments: Sequence[TDMPC2SweepAssignment],
+    assignment: TDMPC2SweepAssignment,
+    episodes: int,
+) -> tuple[int, ...]:
+    task_order = tuple(
+        dict.fromkeys(
+            candidate.task
+            for candidate in assignments
+            if candidate.seed == assignment.seed
+        )
+    )
+    position = task_order.index(assignment.task)
+    return tuple(position + index * len(task_order) for index in range(episodes))
+
+
 def _validate_existing_report(
     report: Mapping[str, Any],
     *,
     signature: Mapping[str, Any],
     assignments: Sequence[TDMPC2SweepAssignment],
 ) -> list[dict[str, Any]]:
-    if report.get("format_version") != 1:
+    if report.get("format_version") == 1:
+        raise ValueError(
+            "legacy TD-MPC2 sweeps use local task episode indices and must be "
+            "re-evaluated with the global task-cycle schedule"
+        )
+    if report.get("format_version") != TDMPC2_SWEEP_FORMAT_VERSION:
         raise ValueError("existing TD-MPC2 sweep has an unsupported format")
     expected_fields = {
         "baseline_id": "tdmpc2",
@@ -439,6 +462,17 @@ def _validate_existing_report(
             raise TypeError(f"resumed run {key} episode results must be a list")
         if not nested_report["results"]:
             raise ValueError(f"resumed run {key} has no episode results")
+        expected_indices = _sweep_episode_indices(
+            assignments, assignment, int(signature["episodes"])
+        )
+        actual_indices = [row.get("episode") for row in nested_report["results"]]
+        actual_reset_seeds = [row.get("reset_seed") for row in nested_report["results"]]
+        if actual_indices != list(expected_indices) or actual_reset_seeds != [
+            assignment.seed + index for index in expected_indices
+        ]:
+            raise ValueError(
+                f"resumed run {key} does not match the global task episode schedule"
+            )
         if (
             nested_report.get("scientific_status")
             != "engineering_evaluation_not_promoted"
@@ -522,7 +556,7 @@ def run_tdmpc2_sweep(args: Any) -> dict[str, object]:
         )
     else:
         report = {
-            "format_version": 1,
+            "format_version": TDMPC2_SWEEP_FORMAT_VERSION,
             "signature": signature,
             "runs": [],
             "baseline_id": "tdmpc2",
@@ -539,6 +573,9 @@ def run_tdmpc2_sweep(args: Any) -> dict[str, object]:
         if assignment.key in completed:
             continue
         started = time.perf_counter()
+        episode_indices = _sweep_episode_indices(
+            assignments, assignment, args.episodes
+        )
         agent, runtime = load_tdmpc2_agent(assignment.checkpoint, args.upstream_root)
         runtime["checkpoint"] = assignment.checkpoint
         runtime["checkpoint_identity"] = assignment.checkpoint_identity
@@ -553,6 +590,7 @@ def run_tdmpc2_sweep(args: Any) -> dict[str, object]:
                     episodes=args.episodes,
                     max_steps=args.max_steps,
                     seed=assignment.seed,
+                    episode_indices=episode_indices,
                     task_ids=[int(assignment.task)],
                     stop_on_success=args.stop_on_success,
                     measure_flops=args.measure_flops,
@@ -567,6 +605,7 @@ def run_tdmpc2_sweep(args: Any) -> dict[str, object]:
                     episodes=args.episodes,
                     max_steps=args.max_steps,
                     seed=assignment.seed,
+                    episode_indices=episode_indices,
                     stop_on_success=args.stop_on_success,
                     measure_flops=args.measure_flops,
                     bootstrap_resamples=args.bootstrap_resamples,

@@ -5,9 +5,12 @@ import torch
 from worldmodels.compute_matching import (
     PredictorFlopCost,
     allocate_planner_budget,
+    audit_cross_representation_reports,
     audit_paired_sweep,
     calibrate_predictor_flops,
     latent_fingerprint,
+    mapping_fingerprint,
+    value_fingerprint,
 )
 from worldmodels.config import ModelConfig, PlannerConfig
 from worldmodels.model import JumpPredictor
@@ -114,7 +117,9 @@ class ComputeMatchingTests(unittest.TestCase):
             },
         }
 
-    def test_paired_audit_accepts_matched_budget_and_marks_wall_time_unmatched(self) -> None:
+    def test_paired_audit_accepts_matched_budget_and_marks_wall_time_unmatched(
+        self,
+    ) -> None:
         report = audit_paired_sweep(
             [self.make_run("a", 900), self.make_run("b", 905)],
             flop_budget=1_000,
@@ -191,7 +196,9 @@ class ComputeMatchingTests(unittest.TestCase):
         self.assertTrue(report["wall_clock_matched"])
         self.assertEqual(report["checked_wall_plan_pairs"], 2)
 
-    def test_paired_audit_rejects_wall_budget_overrun_and_latency_mismatch(self) -> None:
+    def test_paired_audit_rejects_wall_budget_overrun_and_latency_mismatch(
+        self,
+    ) -> None:
         exceeded = audit_paired_sweep(
             [
                 self.make_run("a", 900, wall_trace=[0.70]),
@@ -245,6 +252,260 @@ class ComputeMatchingTests(unittest.TestCase):
         )
         self.assertFalse(report["passed"])
         self.assertTrue(any("identities" in error for error in report["errors"]))
+
+    def test_value_fingerprints_are_deterministic_and_type_sensitive(self) -> None:
+        first = {"b": torch.tensor([1, 2]), "a": [True, None]}
+        reordered = {"a": [True, None], "b": torch.tensor([1, 2])}
+        self.assertEqual(mapping_fingerprint(first), mapping_fingerprint(reordered))
+        self.assertEqual(
+            value_fingerprint(torch.tensor([1, 2])),
+            value_fingerprint(torch.tensor([1, 2])),
+        )
+        self.assertNotEqual(value_fingerprint(1), value_fingerprint(1.0))
+        self.assertNotEqual(
+            value_fingerprint(torch.tensor([1, 2])),
+            value_fingerprint(torch.tensor([2, 1])),
+        )
+
+    @staticmethod
+    def make_ogbench_comparison_report(
+        *,
+        baseline: bool = False,
+        initial: str = "a" * 64,
+        goal: str = "b" * 64,
+        reset_seed: int = 0,
+        task_id: int = 1,
+    ) -> dict:
+        report = {
+            "benchmark": "ogbench",
+            "env_name": "visual-cube-single-play-v0",
+            "seed": 0,
+            "episodes": 1,
+            "task_ids": [task_id],
+            "reset_identity_protocol": (
+                "ogbench_privileged_reset_state_and_simulator_goal_targets_with_seeded_numpy_noise"
+            ),
+            "results": [
+                {
+                    "task_id": task_id,
+                    "episode": 0,
+                    "reset_seed": reset_seed,
+                    "initial_environment_sha256": initial,
+                    "goal_environment_sha256": goal,
+                }
+            ],
+        }
+        if baseline:
+            report["baseline_id"] = "tdmpc2"
+        return report
+
+    def test_cross_representation_ogbench_identity_audit_does_not_promote_comparison(
+        self,
+    ) -> None:
+        learned = self.make_ogbench_comparison_report()
+        baseline = self.make_ogbench_comparison_report(baseline=True)
+        report = audit_cross_representation_reports(learned, baseline)
+        self.assertTrue(report["passed"])
+        self.assertEqual(report["checked_episode_pairs"], 1)
+        self.assertEqual(report["checked_initial_identities"], 1)
+        self.assertEqual(report["checked_goal_identities"], 1)
+        self.assertFalse(report["compute_match_verified"])
+        self.assertFalse(report["scientific_comparison_eligible"])
+
+    def test_cross_representation_ogbench_audit_rejects_identity_mismatches(
+        self,
+    ) -> None:
+        learned = self.make_ogbench_comparison_report()
+        for changes in (
+            {"initial": "c" * 64},
+            {"goal": "c" * 64},
+            {"reset_seed": 8},
+            {"task_id": 2},
+        ):
+            with self.subTest(changes=changes):
+                baseline = self.make_ogbench_comparison_report(baseline=True, **changes)
+                report = audit_cross_representation_reports(learned, baseline)
+                self.assertFalse(report["passed"])
+                self.assertTrue(report["errors"])
+
+    def test_cross_representation_ogbench_requires_environment_and_sha256_evidence(
+        self,
+    ) -> None:
+        learned = self.make_ogbench_comparison_report()
+        for changes in (
+            {"env_name": None},
+            {"env_name": "   "},
+            {"env_name": "visual-not-a-real-environment-play-v0"},
+            {"initial": ""},
+            {"initial": "A" * 64},
+            {"goal": "a" * 63},
+        ):
+            with self.subTest(changes=changes):
+                baseline = self.make_ogbench_comparison_report(baseline=True)
+                if "env_name" in changes:
+                    baseline.update(changes)
+                else:
+                    field = {
+                        "initial": "initial_environment_sha256",
+                        "goal": "goal_environment_sha256",
+                    }[next(iter(changes))]
+                    baseline["results"][0][field] = next(iter(changes.values()))
+                report = audit_cross_representation_reports(learned, baseline)
+                self.assertFalse(report["passed"])
+                self.assertTrue(report["errors"])
+
+    def test_cross_representation_rejects_incomplete_or_unscheduled_evidence(
+        self,
+    ) -> None:
+        learned = self.make_ogbench_comparison_report()
+        baseline = self.make_ogbench_comparison_report(baseline=True)
+        cases = (
+            ("episodes", 2, "declared 2 episodes"),
+            ("episodes", 0, "declared episode count"),
+            ("task_ids", [], "canonical task_ids"),
+            ("reset_seed", 1, "reset_seed = seed + episode"),
+        )
+        for field, value, message in cases:
+            with self.subTest(field=field, value=value):
+                changed = self.make_ogbench_comparison_report(baseline=True)
+                if field == "reset_seed":
+                    changed["results"][0][field] = value
+                else:
+                    changed[field] = value
+                report = audit_cross_representation_reports(learned, changed)
+                self.assertFalse(report["passed"])
+                self.assertTrue(any(message in error for error in report["errors"]))
+
+        truncated = self.make_ogbench_comparison_report(baseline=True)
+        second_episode = {**truncated["results"][0], "episode": 1, "reset_seed": 1}
+        truncated["results"].append(second_episode)
+        truncated["episodes"] = 2
+        truncated["results"] = truncated["results"][1:]
+        truncated["episodes"] = 1
+        report = audit_cross_representation_reports(learned, truncated)
+        self.assertFalse(report["passed"])
+        self.assertTrue(
+            any("truncated or has unscheduled" in error for error in report["errors"])
+        )
+
+        learned["results"] = []
+        report = audit_cross_representation_reports(learned, baseline)
+        self.assertFalse(report["passed"])
+        self.assertTrue(any("no episode results" in error for error in report["errors"]))
+
+    def test_cross_representation_rejects_contradictory_wrapper_seed(self) -> None:
+        for benchmark in ("ogbench", "metaworld"):
+            with self.subTest(benchmark=benchmark):
+                make_report = (
+                    self.make_ogbench_comparison_report
+                    if benchmark == "ogbench"
+                    else self.make_metaworld_comparison_report
+                )
+                learned = make_report()
+                baseline = make_report(baseline=True)
+                learned["seed"] = 1
+                report = audit_cross_representation_reports(
+                    {"seed": 0, "report": learned}, baseline
+                )
+                self.assertFalse(report["passed"])
+                self.assertIn(
+                    "learned sweep wrapper and report seeds disagree",
+                    report["errors"],
+                )
+
+    @staticmethod
+    def make_metaworld_comparison_report(
+        *,
+        baseline: bool = False,
+        initial: str = "d" * 64,
+        goal: str | None = "e" * 64,
+        provenance: bool = True,
+    ) -> dict:
+        report = {
+            "benchmark": "metaworld",
+            "seed": 0,
+            "episodes": 1,
+            "tasks": ["reach-v3"],
+            "reset_identity_protocol": (
+                "metaworld_v3_privileged_simulator_goal_and_goal_observation_provenance"
+            ),
+            "environment_version_match": "verified",
+            "results": [
+                {
+                    "task": "reach-v3",
+                    "episode": 0,
+                    "reset_seed": 0,
+                    "initial_observation_sha256": initial,
+                    "initial_environment_sha256": initial,
+                    "goal_environment_sha256": goal,
+                    "goal_observation_sha256": goal,
+                    "goal_provenance_verified": provenance,
+                }
+            ],
+        }
+        if baseline:
+            report["baseline_id"] = "tdmpc2"
+        return report
+
+    def test_cross_representation_metaworld_requires_goal_provenance(self) -> None:
+        learned = self.make_metaworld_comparison_report(provenance=False)
+        baseline = self.make_metaworld_comparison_report(baseline=True)
+        report = audit_cross_representation_reports(learned, baseline)
+        self.assertFalse(report["passed"])
+        self.assertTrue(
+            any("raw goal provenance" in error for error in report["errors"])
+        )
+
+    def test_cross_representation_metaworld_accepts_only_verified_full_identity(
+        self,
+    ) -> None:
+        learned = self.make_metaworld_comparison_report()
+        baseline = self.make_metaworld_comparison_report(baseline=True)
+        self.assertTrue(audit_cross_representation_reports(learned, baseline)["passed"])
+        baseline["environment_version_match"] = "unverified"
+        baseline["results"][0]["goal_environment_sha256"] = "f" * 64
+        report = audit_cross_representation_reports(learned, baseline)
+        self.assertFalse(report["passed"])
+        self.assertTrue(
+            any("environment versions" in error for error in report["errors"])
+        )
+        self.assertTrue(
+            any("mismatched goal_environment_sha256" in error for error in report["errors"])
+        )
+
+
+    def test_cross_representation_metaworld_ignores_unrelated_task_ids(self) -> None:
+        learned = self.make_metaworld_comparison_report()
+        baseline = self.make_metaworld_comparison_report(baseline=True)
+        learned["tasks"] = ["reach-v3"]
+        baseline["tasks"] = ["push-v3"]
+        for report in (learned, baseline):
+            report["results"][0]["task_id"] = 99
+            report["results"][0]["task"] = report["tasks"][0]
+        result = audit_cross_representation_reports(learned, baseline)
+        self.assertFalse(result["passed"])
+        self.assertTrue(
+            any(
+                "task/episode/reset identities do not match" in error
+                for error in result["errors"]
+            )
+        )
+
+    def test_cross_representation_metaworld_rejects_malformed_goal_digest(self) -> None:
+        learned = self.make_metaworld_comparison_report()
+        baseline = self.make_metaworld_comparison_report(baseline=True)
+        baseline["results"][0]["goal_observation_sha256"] = "not-a-sha256"
+        report = audit_cross_representation_reports(learned, baseline)
+        self.assertFalse(report["passed"])
+        self.assertTrue(
+            any("non-canonical SHA-256" in error for error in report["errors"])
+        )
+        learned["results"][0]["goal_observation_sha256"] = "not-a-sha256"
+        report = audit_cross_representation_reports(learned, baseline)
+        self.assertFalse(report["passed"])
+        self.assertTrue(
+            any("goal observation lacks a canonical" in error for error in report["errors"])
+        )
 
 
 if __name__ == "__main__":

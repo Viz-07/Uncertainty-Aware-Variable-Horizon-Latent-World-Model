@@ -79,7 +79,13 @@ def sweep_args(
     )
 
 
-def fake_evaluation(*, task: int, seed: int, measure_flops: bool) -> dict[str, object]:
+def fake_evaluation(
+    *,
+    task: int,
+    seed: int,
+    measure_flops: bool,
+    episode_indices: tuple[int, ...] | None = None,
+) -> dict[str, object]:
     episode = EpisodeResult(
         success=seed == 1,
         steps=2,
@@ -94,17 +100,19 @@ def fake_evaluation(*, task: int, seed: int, measure_flops: bool) -> dict[str, o
         predictor_flops_by_plan=(50, 50) if measure_flops else (0, 0),
         planning_seconds_by_plan=(0.01, 0.01),
     )
+    indices = tuple(range(2)) if episode_indices is None else episode_indices
     return {
         "baseline_id": "tdmpc2",
-        "summary": summarize_episodes([episode]),
+        "summary": summarize_episodes([episode] * len(indices)),
         "results": [
             {
                 "task_id": task,
                 "cluster_id": f"task-{task}",
-                "episode": 0,
-                "reset_seed": seed,
+                "episode": index,
+                "reset_seed": seed + index,
                 **asdict(episode),
             }
+            for index in indices
         ],
         "environment_steps_per_action": 1,
         "scientific_status": "engineering_evaluation_not_promoted",
@@ -232,6 +240,7 @@ class TDMPC2SweepTests(unittest.TestCase):
                 task=kwargs["task_ids"][0],
                 seed=kwargs["seed"],
                 measure_flops=kwargs["measure_flops"],
+                episode_indices=tuple(kwargs["episode_indices"]),
             )
 
         with (
@@ -247,11 +256,17 @@ class TDMPC2SweepTests(unittest.TestCase):
                 run_tdmpc2_sweep(args)
             self.assertTrue(Path(args.output).is_file())
             partial = json.loads(Path(args.output).read_text(encoding="utf-8"))
+            self.assertEqual(partial["format_version"], 2)
             self.assertEqual(len(partial["runs"]), 1)
             self.assertEqual(len(loaded), 2)
             with self.assertRaisesRegex(ValueError, "pass --resume"):
                 run_tdmpc2_sweep(args)
             args.resume = True
+            Path(args.output).write_text(
+                json.dumps({**partial, "format_version": 1}), encoding="utf-8"
+            )
+            with self.assertRaisesRegex(ValueError, "legacy TD-MPC2 sweeps"):
+                run_tdmpc2_sweep(args)
             tampered = {**partial, "scientific_status": "promoted"}
             Path(args.output).write_text(json.dumps(tampered), encoding="utf-8")
             with self.assertRaisesRegex(ValueError, "invalid scientific_status"):
@@ -262,6 +277,17 @@ class TDMPC2SweepTests(unittest.TestCase):
         self.assertEqual(len(loaded), 5)
         self.assertEqual(len(report["runs"]), 4)
         self.assertEqual({run["seed"] for run in report["runs"]}, {0, 1})
+        for run in report["runs"]:
+            task = int(run["task"])
+            expected_indices = [0, 2] if task == 1 else [1, 3]
+            self.assertEqual(
+                [row["episode"] for row in run["report"]["results"]],
+                expected_indices,
+            )
+            self.assertEqual(
+                [row["reset_seed"] for row in run["report"]["results"]],
+                [run["seed"] + index for index in expected_indices],
+            )
         self.assertFalse(report["paired_sweep_supported"])
         self.assertFalse(report["paired_comparison_eligible"])
         self.assertEqual(
@@ -313,37 +339,27 @@ class TDMPC2SweepTests(unittest.TestCase):
 
         def evaluate(agent, tasks, **kwargs):
             observed_steps.append(kwargs["max_steps"])
+            episode = EpisodeResult(
+                success=False,
+                steps=1,
+                total_reward=0.0,
+                planning_seconds=0.001,
+                planning_calls=1,
+                downshifts=0,
+                mean_trusted_steps=0.0,
+            )
             return {
                 "baseline_id": "tdmpc2",
-                "summary": summarize_episodes(
-                    [
-                        EpisodeResult(
-                            success=False,
-                            steps=1,
-                            total_reward=0.0,
-                            planning_seconds=0.001,
-                            planning_calls=1,
-                            downshifts=0,
-                            mean_trusted_steps=0.0,
-                        )
-                    ]
-                ),
+                "summary": summarize_episodes([episode] * args.episodes),
                 "results": [
                     {
                         "task": tasks[0],
                         "cluster_id": tasks[0],
-                        "episode": 0,
-                        "success": False,
-                        "steps": 1,
-                        "total_reward": 0.0,
-                        "planning_seconds": 0.001,
-                        "planning_calls": 1,
-                        "downshifts": 0,
-                        "mean_trusted_steps": 0.0,
-                        "forward_passes": 0,
-                        "candidate_evaluations": 0,
-                        "predictor_flops": 0,
+                        "episode": index,
+                        "reset_seed": kwargs["seed"] + index,
+                        **asdict(episode),
                     }
+                    for index in kwargs["episode_indices"]
                 ],
                 "environment_steps_per_action": 2,
             }

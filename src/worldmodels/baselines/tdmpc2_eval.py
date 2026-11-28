@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Callable, Mapping, Sequence
+from contextlib import nullcontext
 from dataclasses import asdict
 from typing import Any
 
@@ -9,7 +10,14 @@ import numpy as np
 import torch
 from torch import Tensor
 
-from ..compute_matching import latent_fingerprint
+from ..benchmarks.metaworld import metaworld_reset_identity
+from ..benchmarks.ogbench import (
+    OGBENCH_RESET_IDENTITY_PROTOCOL,
+    ogbench_numpy_rng_scope,
+    ogbench_reset_identity,
+    reset_ogbench_environment,
+)
+from ..compute_matching import latent_fingerprint, value_fingerprint
 from ..evaluation import (
     StepResult,
     clustered_episode_confidence_intervals,
@@ -74,15 +82,19 @@ class RawStateEnvironment:
         goal_conditioning: str,
         stop_on_success: bool = True,
         action_repeat: int = 1,
+        seed_numpy_reset: bool = False,
     ) -> None:
         self.env = env
         self.expected_model_input_size = expected_model_input_size
         self.goal_conditioning = goal_conditioning
         self.stop_on_success = stop_on_success
         self.action_repeat = action_repeat
+        self.seed_numpy_reset = seed_numpy_reset
         self.action_dim = int(env.action_space.shape[0])
         self.action_low = np.asarray(env.action_space.low, dtype=np.float32)
         self.action_high = np.asarray(env.action_space.high, dtype=np.float32)
+        self.last_initial_environment_sha256: str | None = None
+        self.last_goal_environment_sha256: str | None = None
         if self.action_low.shape != (self.action_dim,) or self.action_high.shape != (
             self.action_dim,
         ):
@@ -125,10 +137,36 @@ class RawStateEnvironment:
         *,
         seed: int,
         options: Mapping[str, Any] | None = None,
+        manage_numpy_rng: bool = True,
     ) -> tuple[Tensor, Tensor | None]:
-        observation, info = self.env.reset(seed=seed, options=options)
+        if self.seed_numpy_reset:
+            observation, info = reset_ogbench_environment(
+                self.env,
+                seed=seed,
+                options=options,
+                manage_numpy_rng=manage_numpy_rng,
+            )
+        else:
+            observation, info = self.env.reset(seed=seed, options=options)
         state = _state_tensor(_observation_state(observation))
         self._validate_state(state)
+        if self.seed_numpy_reset:
+            (
+                self.last_initial_environment_sha256,
+                self.last_goal_environment_sha256,
+            ) = ogbench_reset_identity(self.env, info)
+        else:
+            goal_position = getattr(
+                getattr(self.env, "unwrapped", self.env), "_get_pos_goal", None
+            )
+            if callable(goal_position):
+                (
+                    self.last_initial_environment_sha256,
+                    self.last_goal_environment_sha256,
+                ) = metaworld_reset_identity(self.env, observation)
+            else:
+                self.last_initial_environment_sha256 = None
+                self.last_goal_environment_sha256 = None
         goal_value = _mapping_goal(observation, info)
         if self.goal_conditioning == "concat":
             if goal_value is None:
@@ -225,7 +263,8 @@ def _baseline_report_fields(
         "plan_score_available": False,
         "paired_comparison_eligible": False,
         "paired_comparison_blocker": (
-            "cross-representation raw reset/goal identity audit is not implemented"
+            "cross-representation reset/goal audit and unified compute profile are "
+            "required before paired scientific comparison"
         ),
         "baseline_config": _planner_config(agent, adapter),
         "checkpoint_provenance": dict(provenance),
@@ -239,6 +278,7 @@ def _evaluate_raw_episodes(
     *,
     episode_specs: Sequence[tuple[str, str, Mapping[str, Any] | None]],
     episodes: int,
+    episode_indices: Sequence[int] | None,
     max_steps: int,
     seed: int,
     bootstrap_resamples: int,
@@ -246,25 +286,46 @@ def _evaluate_raw_episodes(
 ) -> tuple[list[dict[str, Any]], list[Any], list[str], dict[str, Any], dict[str, Any]]:
     if episodes < 1 or max_steps < 1:
         raise ValueError("episodes and max-steps must be positive")
+    if episode_indices is None:
+        indices = tuple(range(episodes))
+    else:
+        indices = tuple(episode_indices)
+        if len(indices) != episodes:
+            raise ValueError("episode-indices must match the requested episode count")
+        if any(
+            isinstance(index, bool) or not isinstance(index, int) or index < 0
+            for index in indices
+        ):
+            raise ValueError("episode-indices must be nonnegative integers")
+        if len(set(indices)) != len(indices):
+            raise ValueError("episode-indices cannot contain duplicates")
     results: list[dict[str, Any]] = []
     episode_results = []
     clusters: list[str] = []
-    for episode_index in range(episodes):
+    for local_index, episode_index in enumerate(indices):
         task_key, task_label, options = episode_specs[
-            episode_index % len(episode_specs)
+            local_index % len(episode_specs)
         ]
         planner.reset(seed_offset=episode_index)
-        initial_state, goal_state = environment.reset(
-            seed=seed + episode_index,
-            options=options,
+        reset_seed = seed + episode_index
+        rng_scope = (
+            ogbench_numpy_rng_scope(reset_seed)
+            if environment.seed_numpy_reset
+            else nullcontext()
         )
-        episode_result = evaluate_episode(
-            planner,
-            initial_state,
-            goal_state if goal_state is not None else initial_state,
-            environment.step,
-            max_steps=max_steps,
-        )
+        with rng_scope:
+            initial_state, goal_state = environment.reset(
+                seed=reset_seed,
+                options=options,
+                manage_numpy_rng=False,
+            )
+            episode_result = evaluate_episode(
+                planner,
+                initial_state,
+                goal_state if goal_state is not None else initial_state,
+                environment.step,
+                max_steps=max_steps,
+            )
         episode_results.append(episode_result)
         clusters.append(task_label)
         results.append(
@@ -273,11 +334,15 @@ def _evaluate_raw_episodes(
                 "task": None if task_key.isdigit() else task_key,
                 "cluster_id": task_label,
                 "episode": episode_index,
-                "reset_seed": seed + episode_index,
-                "initial_observation_sha256": latent_fingerprint(initial_state),
+                "reset_seed": reset_seed,
+                "initial_observation_sha256": value_fingerprint(initial_state),
                 "goal_observation_sha256": (
                     latent_fingerprint(goal_state) if goal_state is not None else None
                 ),
+                "initial_environment_sha256": (
+                    environment.last_initial_environment_sha256
+                ),
+                "goal_environment_sha256": environment.last_goal_environment_sha256,
                 **asdict(episode_result),
             }
         )
@@ -302,6 +367,7 @@ def evaluate_tdmpc2_ogbench(
     max_steps: int = 50,
     seed: int = 0,
     task_ids: Sequence[int] = (1,),
+    episode_indices: Sequence[int] | None = None,
     stop_on_success: bool = True,
     measure_flops: bool = False,
     bootstrap_resamples: int = 1000,
@@ -327,6 +393,7 @@ def evaluate_tdmpc2_ogbench(
         expected_model_input_size=_expected_model_input_size(agent),
         goal_conditioning=goal_conditioning,
         stop_on_success=stop_on_success,
+        seed_numpy_reset=True,
     )
     specs = [
         (str(task_id), f"task-{task_id}", {"task_id": task_id, "render_goal": False})
@@ -338,6 +405,7 @@ def evaluate_tdmpc2_ogbench(
             environment,
             episode_specs=specs,
             episodes=episodes,
+            episode_indices=episode_indices,
             max_steps=max_steps,
             seed=seed,
             bootstrap_resamples=bootstrap_resamples,
@@ -359,6 +427,7 @@ def evaluate_tdmpc2_ogbench(
             "stop_on_success": stop_on_success,
             "environment_steps_per_action": environment.action_repeat,
             "reset_protocol": "official_ogbench_state_observation_and_info_goal",
+            "reset_identity_protocol": OGBENCH_RESET_IDENTITY_PROTOCOL,
             "summary": summary,
             "confidence_intervals": intervals,
             "results": results,
@@ -375,6 +444,7 @@ def evaluate_tdmpc2_metaworld(
     episodes: int = 10,
     max_steps: int = 50,
     seed: int = 0,
+    episode_indices: Sequence[int] | None = None,
     stop_on_success: bool = True,
     measure_flops: bool = False,
     bootstrap_resamples: int = 1000,
@@ -407,6 +477,7 @@ def evaluate_tdmpc2_metaworld(
             environment,
             episode_specs=specs,
             episodes=episodes,
+            episode_indices=episode_indices,
             max_steps=max_steps,
             seed=seed,
             bootstrap_resamples=bootstrap_resamples,
@@ -417,6 +488,12 @@ def evaluate_tdmpc2_metaworld(
     report = _baseline_report_fields(agent, provenance, adapter, measure_flops)
     report["baseline_config"] = _planner_config(agent, adapter)
     report["predictor_flops_backend"] = planner.last_predictor_flops_backend
+    checkpoint_environment_version = provenance.get("environment_version")
+    environment_version_match = (
+        "verified"
+        if checkpoint_environment_version in {"gymnasium_v3", "metaworld_v3"}
+        else "unverified_v2_checkpoint_v3_evaluation"
+    )
     report.update(
         {
             "benchmark": "metaworld",
@@ -427,10 +504,16 @@ def evaluate_tdmpc2_metaworld(
             "stop_on_success": stop_on_success,
             "environment_steps_per_action": environment.action_repeat,
             "reset_protocol": "gymnasium_mt1_v3_goal_observable_state_vector",
-            "checkpoint_environment_protocol": (
-                "official_hosted_checkpoints_use_v2_goal_observable_per_pinned_upstream"
+            "reset_identity_protocol": (
+                "metaworld_v3_privileged_simulator_goal_and_goal_observation_provenance"
             ),
-            "environment_version_match": "unverified_v2_checkpoint_v3_evaluation",
+            "checkpoint_environment_protocol": (
+                provenance.get(
+                    "environment_protocol",
+                    "official_hosted_checkpoints_use_v2_goal_observable_per_pinned_upstream",
+                )
+            ),
+            "environment_version_match": environment_version_match,
             "summary": summary,
             "confidence_intervals": intervals,
             "results": results,

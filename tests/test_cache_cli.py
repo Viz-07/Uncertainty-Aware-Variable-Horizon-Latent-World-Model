@@ -377,18 +377,30 @@ class MetaWorldDataCommandTests(unittest.TestCase):
                     return_value=manifest,
                 ) as build_cache,
                 patch(
-                    "worldmodels.benchmarks.metaworld.build_metaworld_goal_latents",
-                    return_value=goals,
+                    "worldmodels.benchmarks.metaworld.build_metaworld_goal_artifact",
+                    return_value={
+                        "format_version": 1,
+                        "latents": goals,
+                        "observations": {
+                            "reach-v3": torch.zeros(2, 8, 8, 3, dtype=torch.uint8)
+                        },
+                    },
                 ) as build_goals,
             ):
                 result = run_cache_metaworld(args)
             self.assertEqual(result["manifest"]["num_trajectories"], 2)
             self.assertEqual(result["goal_counts"], {"reach-v3": 2})
+            saved_goals = torch.load(args.goal_output, weights_only=True)
+            self.assertEqual(saved_goals["format_version"], 1)
             self.assertTrue(
                 torch.equal(
-                    torch.load(args.goal_output, weights_only=True)["reach-v3"],
+                    saved_goals["latents"]["reach-v3"],
                     goals["reach-v3"],
                 )
+            )
+            self.assertEqual(
+                tuple(saved_goals["observations"]["reach-v3"].shape),
+                (2, 8, 8, 3),
             )
             metadata = json.loads((Path(args.output) / "extraction.json").read_text())
             self.assertEqual(metadata["tasks"], ["reach-v3"])
