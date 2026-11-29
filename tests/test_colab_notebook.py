@@ -1,0 +1,73 @@
+import ast
+import json
+import unittest
+from pathlib import Path
+
+
+class ColabNotebookTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.notebook_path = Path(__file__).resolve().parents[1] / "notebooks" / "colab_canary.ipynb"
+        cls.notebook = json.loads(cls.notebook_path.read_text(encoding="utf-8"))
+        cls.cells = {cell["id"]: cell for cell in cls.notebook["cells"]}
+
+    def source(self, cell_id):
+        source = self.cells[cell_id]["source"]
+        return "".join(source) if isinstance(source, list) else source
+
+    def test_all_code_cells_compile(self):
+        for cell in self.notebook["cells"]:
+            if cell["cell_type"] == "code":
+                source = cell["source"]
+                source = "".join(source) if isinstance(source, list) else source
+                with self.subTest(cell=cell["id"]):
+                    compile(source, f"{self.notebook_path}:{cell['id']}", "exec")
+
+    def test_configuration_mounts_drive_without_creating_checkout(self):
+        source = self.source("configuration")
+        self.assertIn("drive.mount('/content/drive')", source)
+        self.assertIn("ARTIFACT_RUN_NAME = PROJECT_REF.replace('/', '_')", source)
+        self.assertNotIn("ARTIFACTS.mkdir", source)
+
+    def test_install_creates_artifacts_after_checkout(self):
+        source = self.source("install-tagged-checkout")
+        tree = ast.parse(source)
+        mkdir_lines = [
+            node.lineno
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "mkdir"
+            and isinstance(node.func.value, ast.Name)
+            and node.func.value.id == "ARTIFACTS"
+        ]
+        clone_line = next(
+            node.lineno
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "run_shell"
+            and node.args
+            and isinstance(node.args[0], ast.List)
+            and any(
+                isinstance(item, ast.Constant) and item.value == "clone"
+                for item in node.args[0].elts
+            )
+        )
+        self.assertEqual(len(mkdir_lines), 1)
+        self.assertGreater(mkdir_lines[0], clone_line)
+
+    def test_summary_records_revision_and_drive_provenance(self):
+        source = self.source("summarize")
+        for field in (
+            "'project_revision': PROJECT_REVISION",
+            "'source_archive_sha256': SOURCE_ARCHIVE_SHA256",
+            "'artifacts_path': str(ARTIFACTS)",
+            "'runtime': RUNTIME",
+        ):
+            with self.subTest(field=field):
+                self.assertIn(field, source)
+
+
+if __name__ == "__main__":
+    unittest.main()

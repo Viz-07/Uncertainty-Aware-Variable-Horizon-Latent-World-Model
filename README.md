@@ -86,6 +86,36 @@ python -m worldmodels train --cache outputs/cache --split train \
   --seed 0 --output checkpoints/ensemble-0.pt
 ```
 
+### Research run sequencing
+
+The training/evaluation commands already exist in this repository; research does **not** wait for every infrastructure task. Execution is represented by tasks #28 (real caches), #29 (training/calibration), and #32 (benchmarks/baselines/ablations). They start when their prerequisites are available: verified data, GPU access, trained checkpoints, calibration, and the required compute-comparison protocol. Remaining infrastructure and release tasks can proceed in parallel.
+
+### VS Code + Google Colab
+
+The official **Google Colab** extension can run this repository's notebooks on Colab GPUs directly from VS Code. It uses the Google account's existing Colab compute entitlement; it does not create a separate pool of runtime hours. The extension is installed in this workspace's VS Code profile, and `.vscode/extensions.json` recommends it along with Jupyter and Python.
+
+1. Open `notebooks/colab_canary.ipynb`, or run the VS Code task **Open Colab canary notebook**.
+2. Click **Select Kernel** → **Colab** → **New Colab Server**, choose a T4 high-RAM runtime, and complete Google sign-in in the browser.
+3. Run the configuration cell and authorize the Google Drive mount. No credential should be entered in the notebook or shell.
+4. The notebook clones the tagged checkout into Drive, installs `[benchmarks,vjepa]`, verifies CUDA, and runs the existing CLI commands. OGBench preparation downloads official data when it is absent.
+5. Optional: `.vscode/settings.json` enables **Colab: Open Terminal** and the experimental **Colab: Mount Server To Workspace...** command. Server mounting exposes the runtime filesystem inside VS Code; it does not make local edits automatically execute on the remote runtime.
+
+Drive layout:
+
+```text
+/content/drive/MyDrive/worldmodels-canary/
+├── weights/vjepa2_1_vitb_dist_vitG_384.pt
+├── data/ogbench/
+├── data/ogbench-mmap/
+└── repo/
+    ├── .git/
+    └── outputs/canary/v0.1.0-canary-3/
+```
+
+Artifacts are isolated by `PROJECT_REF`, so changing the tag or commit cannot silently reuse an earlier canary's checkpoints or reports. Resume the same ref to reuse completed stages. Colab runtimes are not persistent multi-day workers; reconnect to the same Drive checkout after a disconnect. The full extraction and five-seed research program should move to the approved persistent Ubuntu GPU VM after the canary passes.
+
+If the repository is private, upload a source archive of the tagged checkout to Drive and set `PROJECT_ARCHIVE` and `WORLDMODELS_REPO` to a new path. Do not put GitHub or Google tokens in URLs, notebooks, source files, or shell history.
+
 ### Representation canary
 
 The Colab workflow in `notebooks/colab_canary.ipynb` compares a seeded random pooler with an action-supervised pooler on a deterministic, trajectory-complete cube-single subset. Pooler fitting and representation probes use training trajectories only; official validation trajectories remain test-only. The notebook writes resumable checkpoints, cache manifests, logs, and JSON diagnostics to Drive, and evaluates pre-registered scaling gates without claiming benchmark results.
@@ -197,6 +227,15 @@ Oracle reports identify `planner_kind = exact_simulator_cem` and include candida
 - `src/worldmodels/diagnostics.py`: direct/iterated and uncertainty-regime evaluation.
 - `src/worldmodels/cache.py`: sharded latent-cache I/O.
 - `tests/`: unit and integration tests.
+
+### External inputs required from the user
+
+- **For the canary:** a Google account with access to a T4 high-RAM Colab runtime, browser sign-in approval for the official VS Code extension, and Google Drive authorization. Runtime availability and charges follow the account's Colab plan.
+- **Drive contents:** the official V-JEPA 2.1 ViT-B/384 checkpoint at `/content/drive/MyDrive/worldmodels-canary/weights/vjepa2_1_vitb_dist_vitG_384.pt`, plus at least 25 GB free for the canary data, memmaps, and outputs. The notebook can download official OGBench data itself.
+- **Only if GitHub is private:** a source archive of the tagged checkout uploaded to Drive. Never share a token or password.
+- **After canary approval:** approval and budget for the persistent Ubuntu GPU VM specified in the research plan (NVIDIA L4 24 GB preferred, T4 acceptable, 8 vCPU, 32–64 GB RAM, 500 GB NVMe), plus object storage if its disk is insufficient.
+
+No paid proprietary API is required. Physical Franka hardware is needed only if real-world transfer is later claimed.
 
 ## Artifact and publication policy
 

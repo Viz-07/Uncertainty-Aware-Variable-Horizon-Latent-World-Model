@@ -1,0 +1,12 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "Open Colab canary notebook",
+      "type": "process",
+      "command": "code",
+      "args": ["--reuse-window", "notebooks/colab_canary.ipynb"],
+      "problemMatcher": []
+    }
+  ]
+}
