@@ -2437,6 +2437,78 @@ def run_verify_release(args: argparse.Namespace) -> dict[str, object]:
     return result
 
 
+def run_export_figures(args: argparse.Namespace) -> dict[str, object]:
+    from .figures import (
+        collect_checkpoint_figure_data,
+        compile_figure_bundle,
+        export_figures_from_npz,
+    )
+
+    methods = tuple(args.methods)
+    common = {
+        "methods": methods,
+        "max_points": args.max_points,
+        "seed": args.seed,
+        "perplexity": args.perplexity,
+        "require_tsne": args.require_tsne,
+        "generator_argv": list(sys.argv),
+    }
+    if args.input:
+        if any(
+            value is not None
+            for value in (args.checkpoint, args.cache, args.reference_cache)
+        ):
+            raise ValueError("--input cannot be combined with checkpoint/cache arguments")
+        return export_figures_from_npz(args.input, args.output_dir, **common)
+    if not args.checkpoint or not args.cache:
+        raise ValueError("provide --input or both --checkpoint and --cache")
+    if args.split not in ("train", "calibration", "test"):
+        raise ValueError("split must be train, calibration, or test")
+    if args.batch_size < 1 or args.num_workers < 0:
+        raise ValueError("batch-size must be positive; num-workers nonnegative")
+    output_path = Path(args.output_dir).resolve()
+    for label, source_path in (
+        ("cache", args.cache),
+        ("reference cache", args.reference_cache),
+    ):
+        if source_path is None:
+            continue
+        resolved_source = Path(source_path).resolve()
+        if (
+            output_path == resolved_source
+            or output_path.is_relative_to(resolved_source)
+        ):
+            raise ValueError(f"output directory must not be inside the source {label}")
+    arrays, provenance = collect_checkpoint_figure_data(
+        args.checkpoint,
+        args.cache,
+        split=args.split,
+        reference_cache=args.reference_cache,
+        max_points=args.max_points,
+        batch_size=args.batch_size,
+        num_workers=args.num_workers,
+        seed=args.seed,
+        device=_resolve_device(args.device),
+    )
+    source = {
+        "kind": "checkpoint_cache",
+        "checkpoint": str(Path(args.checkpoint).resolve()),
+        "cache": str(Path(args.cache).resolve()),
+        "reference_cache": (
+            str(Path(args.reference_cache).resolve())
+            if args.reference_cache
+            else None
+        ),
+    }
+    return compile_figure_bundle(
+        arrays,
+        args.output_dir,
+        source=source,
+        provenance=provenance,
+        **common,
+    )
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(prog="worldmodels")
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -2463,6 +2535,45 @@ def main() -> None:
     )
     verify.add_argument("--release-dir", required=True)
     verify.set_defaults(handler=run_verify_release)
+
+    export_figures = subparsers.add_parser(
+        "export-figures",
+        help="export deterministic latent projections and uncertainty heatmaps",
+    )
+    export_figures.add_argument(
+        "--input",
+        help="validated figure-data NPZ; alternative to --checkpoint and --cache",
+    )
+    export_figures.add_argument("--checkpoint")
+    export_figures.add_argument("--cache")
+    export_figures.add_argument(
+        "--reference-cache",
+        help="training cache used to fit manifold drift for dual uncertainty",
+    )
+    export_figures.add_argument(
+        "--split",
+        choices=("train", "calibration", "test"),
+        default="test",
+    )
+    export_figures.add_argument("--output-dir", required=True)
+    export_figures.add_argument(
+        "--methods",
+        nargs="+",
+        choices=("pca", "tsne", "heatmap"),
+        default=["pca", "tsne", "heatmap"],
+    )
+    export_figures.add_argument("--max-points", type=int, default=2000)
+    export_figures.add_argument("--seed", type=int, default=0)
+    export_figures.add_argument("--perplexity", type=float, default=30.0)
+    export_figures.add_argument(
+        "--require-tsne",
+        action="store_true",
+        help="fail instead of recording an unavailable t-SNE export",
+    )
+    export_figures.add_argument("--batch-size", type=int, default=64)
+    export_figures.add_argument("--num-workers", type=int, default=0)
+    export_figures.add_argument("--device", default="auto")
+    export_figures.set_defaults(handler=run_export_figures)
 
     import_tdmpc2 = subparsers.add_parser(
         "import-tdmpc2-checkpoint",

@@ -216,6 +216,34 @@ Select `--preset simulator_oracle` in standalone OGBench or Meta-World evaluatio
 
 Oracle reports identify `planner_kind = exact_simulator_cem` and include candidate counts, per-plan simulator-step traces, deadline-limited counts, and the same task-cluster intervals as learned CEM. Simulator steps are reported separately from predictor FLOPs: the oracle is an upper-bound baseline, not a predictor-FLOP-matched ablation, so it should not be included in a `--paired` FLOP audit. Real upper-bound benchmark results remain pending.
 
+### Latent and uncertainty figure exports
+
+Export shared-coordinate PCA/t-SNE comparisons and uncertainty heatmaps directly from a checkpoint and version-2 latent cache. The command validates checkpoint/cache dimensions, uses a seeded shuffled cache prefix for bounded memory, records the resolved device, and verifies checkpoint/cache identities before and after collection so source changes abort the export. Supply `--reference-cache` to fit manifold drift on training data. Without drift, single-head uncertainty is aleatoric-only, ensemble uncertainty includes aleatoric and epistemic components, and deterministic models report zero uncertainty. Ensemble components are proportionally reconciled to the model's clamped total predictive variance so their sum remains consistent with the planner's uncertainty.
+
+```bash
+python -m pip install -e '.[figures]'
+python -m worldmodels export-figures \
+  --checkpoint checkpoints/dual-0.pt \
+  --cache outputs/ogbench-cube-test \
+  --reference-cache outputs/ogbench-cube-train \
+  --split test --output-dir outputs/figures/dual-0 \
+  --methods pca tsne heatmap --max-points 2000 --seed 0 --perplexity 30 \
+  --require-tsne
+```
+
+PCA uses NumPy SVD with deterministic component-sign normalization. SVG rendering requires no plotting package. t-SNE uses scikit-learn with shared-PCA initialization and a fixed seed; if scikit-learn is unavailable, the export records `unavailable_dependency` and omits t-SNE unless `--require-tsne` makes that a hard failure. Perplexity is reduced explicitly when the combined source/target/prediction sample count is too small.
+
+A previously exported `figure-data.npz` can be rendered without rerunning the model:
+
+```bash
+python -m worldmodels export-figures \
+  --input outputs/figures/dual-0/figure-data.npz \
+  --output-dir outputs/figures/dual-0-rerender \
+  --methods pca heatmap
+```
+
+Required NPZ arrays are `z_t` and `target`, each shaped `[samples, tokens, dim]` or `[samples, dim]`. Optional aligned arrays are `prediction`, `uncertainty`, `aleatoric`, `epistemic`, `manifold_drift`, `error`, `cosine`, `horizon`, `regime`, `cluster_id`, `trajectory_id`, and original `sample_index` labels; per-sample numeric arrays use `[samples]`, and labels must be non-object string arrays. Unknown, malformed, mismatched, object, non-finite, empty-token, duplicate-index, and overflowing-index arrays are rejected. Outputs include `pca-comparison.svg`, `tsne-comparison.svg` when available, per-group CSV point data, `uncertainty-by-horizon.svg/.csv`, `uncertainty-error.svg/.csv`, the plotted `figure-data.npz`, `figure-summary.json`, and `SHA256SUMS`. The output directory must be empty or absent and cannot be inside a source cache. Rerendered NPZ metadata is retained as untrusted `input_provenance`; it cannot promote the generated figures beyond `unverified` or establish scientific eligibility.
+
 ### Research release evidence compiler
 
 Compile inspected JSON reports into deterministic ablation tables, a failure ledger, a manuscript scaffold, command provenance, and SHA-256 checksums. The output directory must be empty or absent; the compiler never overwrites existing evidence.
@@ -261,6 +289,7 @@ Input paths are relative to the manifest unless absolute. Roles are `sweep`, `ev
 - `src/worldmodels/benchmarks/`: OGBench and Meta-World adapters.
 - `src/worldmodels/diagnostics.py`: direct/iterated and uncertainty-regime evaluation.
 - `src/worldmodels/release.py`: deterministic evidence compiler and integrity verifier.
+- `src/worldmodels/figures.py`: deterministic latent projections, uncertainty heatmaps, and figure-data exports.
 - `src/worldmodels/cache.py`: sharded latent-cache I/O.
 - `tests/`: unit and integration tests.
 
