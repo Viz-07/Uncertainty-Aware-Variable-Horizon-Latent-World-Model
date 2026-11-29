@@ -25,6 +25,7 @@ class PlanResult:
     forward_passes: int = 0
     candidate_evaluations: int = 0
     predictor_flops: int = 0
+    planner_flops: int = 0
     iterations_run: int = 0
     deadline_limited: bool = False
     simulator_steps: int = 0
@@ -95,7 +96,7 @@ class AdaptiveCEMPlanner:
         plan_actions: Tensor,
         plan_mask: Tensor,
         schedule: tuple[int, ...],
-    ) -> tuple[Tensor, Tensor, Tensor, list[Tensor], int]:
+    ) -> tuple[Tensor, Tensor, Tensor, list[Tensor]]:
         candidates = plan_actions.shape[0]
         current = z_t.unsqueeze(0).expand(candidates, -1, -1)
         trusted_latent = current.clone()
@@ -103,7 +104,6 @@ class AdaptiveCEMPlanner:
         trusted_steps = torch.zeros(candidates, dtype=torch.long, device=self.device)
         trusted_control_steps = torch.zeros(candidates, dtype=torch.long, device=self.device)
         uncertainty_trace: list[Tensor] = []
-        predictor_flops = 0
 
         for macro_index, horizon in enumerate(schedule):
             model_inputs = (
@@ -112,14 +112,7 @@ class AdaptiveCEMPlanner:
                 plan_mask[:, macro_index],
                 torch.full((candidates,), horizon, dtype=torch.long, device=self.device),
             )
-            if self.measure_flops:
-                from torch.utils.flop_counter import FlopCounterMode
-
-                with FlopCounterMode(display=False) as counter:
-                    prediction = self.model(*model_inputs)
-                predictor_flops += int(counter.get_total_flops())
-            else:
-                prediction = self.model(*model_inputs)
+            prediction = self.model(*model_inputs)
             uncertainty = self.model.uncertainty(prediction, self.manifold_index)
             uncertainty_trace.append(uncertainty.detach())
             proposed_uncertainty = cumulative_uncertainty + uncertainty
@@ -136,7 +129,7 @@ class AdaptiveCEMPlanner:
 
         scores = self._distance(trusted_latent, goal_z)
         scores = scores + self.config.uncertainty_penalty * cumulative_uncertainty
-        return scores, trusted_steps, trusted_control_steps, uncertainty_trace, predictor_flops
+        return scores, trusted_steps, trusted_control_steps, uncertainty_trace
 
     def _run_schedule(
         self,
@@ -155,7 +148,6 @@ class AdaptiveCEMPlanner:
         )
         std = torch.full_like(mean, self.config.initial_std)
         best_result: PlanResult | None = None
-        total_predictor_flops = 0
         iterations_run = 0
         deadline_limited = False
 
@@ -186,16 +178,13 @@ class AdaptiveCEMPlanner:
             for macro_index, horizon in enumerate(schedule):
                 plan_mask[:, macro_index, :horizon] = True
 
-            scores, trusted_steps, trusted_control_steps, trace, predictor_flops = (
-                self._evaluate(
-                    z_t,
-                    goal_z,
-                    samples,
-                    plan_mask,
-                    schedule,
-                )
+            scores, trusted_steps, trusted_control_steps, trace = self._evaluate(
+                z_t,
+                goal_z,
+                samples,
+                plan_mask,
+                schedule,
             )
-            total_predictor_flops += predictor_flops
             elite_count = min(self.config.elites, self.config.candidates)
             elite_indices = torch.topk(scores, elite_count, largest=False).indices
             elite_samples = samples[elite_indices]
@@ -230,14 +219,31 @@ class AdaptiveCEMPlanner:
         best_result.candidate_evaluations = (
             self.config.candidates * iterations_run * macro_steps
         )
-        best_result.predictor_flops = total_predictor_flops
         best_result.iterations_run = iterations_run
         best_result.deadline_limited = deadline_limited
         should_downshift = best_result.trusted_steps < self.config.min_trusted_steps
         return best_result, should_downshift
 
-    @torch.no_grad()
     def plan(
+        self,
+        z_t: Tensor,
+        goal_z: Tensor,
+        generator: torch.Generator | None = None,
+    ) -> PlanResult:
+        if not self.measure_flops:
+            return self._plan(z_t, goal_z, generator)
+        from torch.utils.flop_counter import FlopCounterMode
+
+        with FlopCounterMode(display=False) as counter:
+            result = self._plan(z_t, goal_z, generator)
+        counts = counter.get_flop_counts()
+        result.planner_flops = int(counter.get_total_flops())
+        model_counts = counts.get(type(self.model).__name__, {})
+        result.predictor_flops = int(sum(model_counts.values()))
+        return result
+
+    @torch.no_grad()
+    def _plan(
         self,
         z_t: Tensor,
         goal_z: Tensor,
@@ -280,7 +286,6 @@ class AdaptiveCEMPlanner:
             fine_result.actions = fine_result.actions[: self.config.execute_steps]
             fine_result.forward_passes += coarse_result.forward_passes
             fine_result.candidate_evaluations += coarse_result.candidate_evaluations
-            fine_result.predictor_flops += coarse_result.predictor_flops
             fine_result.iterations_run += coarse_result.iterations_run
             fine_result.deadline_limited = (
                 fine_result.deadline_limited or coarse_result.deadline_limited

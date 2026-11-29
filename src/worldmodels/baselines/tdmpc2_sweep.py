@@ -263,6 +263,10 @@ def _episode_from_row(row: Mapping[str, Any]) -> EpisodeResult:
         predictor_flops_by_plan=tuple(
             int(value) for value in row.get("predictor_flops_by_plan", ())
         ),
+        planner_flops=int(row.get("planner_flops", 0)),
+        planner_flops_by_plan=tuple(
+            int(value) for value in row.get("planner_flops_by_plan", ())
+        ),
         planning_seconds_by_plan=tuple(
             float(value) for value in row.get("planning_seconds_by_plan", ())
         ),
@@ -270,6 +274,24 @@ def _episode_from_row(row: Mapping[str, Any]) -> EpisodeResult:
         simulator_steps=int(row.get("simulator_steps", 0)),
         simulator_steps_by_plan=tuple(
             int(value) for value in row.get("simulator_steps_by_plan", ())
+        ),
+        reset_encoder_flops=int(row.get("reset_encoder_flops", 0)),
+        reset_encoder_seconds=float(row.get("reset_encoder_seconds", 0.0)),
+        encoder_flops=int(row.get("encoder_flops", 0)),
+        encoder_flops_by_step=tuple(
+            int(value) for value in row.get("encoder_flops_by_step", ())
+        ),
+        encoder_seconds=float(row.get("encoder_seconds", 0.0)),
+        encoder_seconds_by_step=tuple(
+            float(value) for value in row.get("encoder_seconds_by_step", ())
+        ),
+        decision_flops=int(row.get("decision_flops", 0)),
+        decision_flops_by_plan=tuple(
+            int(value) for value in row.get("decision_flops_by_plan", ())
+        ),
+        decision_seconds=float(row.get("decision_seconds", 0.0)),
+        decision_seconds_by_plan=tuple(
+            float(value) for value in row.get("decision_seconds_by_plan", ())
         ),
     )
 
@@ -322,8 +344,20 @@ def summarize_tdmpc2_sweep_runs(
         "mean_candidate_evaluations",
         "mean_predictor_flops",
         "predictor_flops_per_step",
+        "mean_planner_flops",
+        "planner_flops_per_step",
         "mean_simulator_steps",
         "simulator_steps_per_step",
+        "mean_reset_encoder_flops",
+        "mean_reset_encoder_seconds",
+        "mean_encoder_flops",
+        "encoder_flops_per_step",
+        "mean_encoder_seconds",
+        "encoder_seconds_per_step",
+        "mean_decision_flops",
+        "decision_flops_per_step",
+        "mean_decision_ms",
+        "decision_seconds_per_step",
     )
     for task in sorted({str(run["task"]) for run in runs}):
         selected = [run for run in runs if str(run["task"]) == task]

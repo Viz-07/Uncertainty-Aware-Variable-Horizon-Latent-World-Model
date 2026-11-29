@@ -22,7 +22,14 @@ from ..benchmarks.ogbench import (
     ogbench_reset_identity,
     reset_ogbench_environment,
 )
-from ..compute_matching import latent_fingerprint, value_fingerprint
+from ..compute_matching import (
+    COMPUTE_FLOP_BACKEND,
+    COMPUTE_PROFILE_VERSION,
+    COMPUTE_SCOPE,
+    latent_fingerprint,
+    profile_torch_call,
+    value_fingerprint,
+)
 from ..evaluation import (
     StepResult,
     clustered_episode_confidence_intervals,
@@ -88,6 +95,7 @@ class RawStateEnvironment:
         stop_on_success: bool = True,
         action_repeat: int = 1,
         seed_numpy_reset: bool = False,
+        measure_flops: bool = False,
     ) -> None:
         self.env = env
         self.expected_model_input_size = expected_model_input_size
@@ -95,12 +103,17 @@ class RawStateEnvironment:
         self.stop_on_success = stop_on_success
         self.action_repeat = action_repeat
         self.seed_numpy_reset = seed_numpy_reset
+        self.measure_flops = measure_flops
         self.action_dim = int(env.action_space.shape[0])
         self.action_low = np.asarray(env.action_space.low, dtype=np.float32)
         self.action_high = np.asarray(env.action_space.high, dtype=np.float32)
         self.last_initial_environment_sha256: str | None = None
         self.last_goal_environment_sha256: str | None = None
         self.last_goal_target_verified = False
+        self.last_encoder_flops = 0
+        self.last_encoder_seconds = 0.0
+        self.last_reset_encoder_flops = 0
+        self.last_reset_encoder_seconds = 0.0
         if self.action_low.shape != (self.action_dim,) or self.action_high.shape != (
             self.action_dim,
         ):
@@ -147,6 +160,8 @@ class RawStateEnvironment:
         goal_position: Any = None,
     ) -> tuple[Tensor, Tensor | None]:
         self.last_goal_target_verified = False
+        self.last_reset_encoder_flops = 0
+        self.last_reset_encoder_seconds = 0.0
         if self.seed_numpy_reset:
             observation, info = reset_ogbench_environment(
                 self.env,
@@ -163,7 +178,12 @@ class RawStateEnvironment:
                 self.env, observation, goal_position
             )
             self.last_goal_target_verified = True
-        state = _state_tensor(_observation_state(observation))
+        state, state_profile = profile_torch_call(
+            lambda: _state_tensor(_observation_state(observation)),
+            measure_flops=self.measure_flops,
+        )
+        self.last_reset_encoder_flops += state_profile.flops
+        self.last_reset_encoder_seconds += state_profile.seconds
         self._validate_state(state)
         goal_position = getattr(
             getattr(self.env, "unwrapped", self.env), "_get_pos_goal", None
@@ -182,16 +202,20 @@ class RawStateEnvironment:
             self.last_initial_environment_sha256 = None
             self.last_goal_environment_sha256 = None
         goal_value = _mapping_goal(observation, info)
-        if self.goal_conditioning == "concat":
-            if goal_value is None:
-                raise ValueError("OGBench reset did not provide a goal state")
-            goal = _state_tensor(goal_value)
-            self._validate_state(goal)
+        if self.goal_conditioning == "concat" and goal_value is None:
+            raise ValueError("OGBench reset did not provide a goal state")
+        if goal_value is None:
+            goal = None
         else:
-            goal = None if goal_value is None else _state_tensor(goal_value)
-            if goal is not None and (
-                not torch.isfinite(goal).all() or goal.numel() != state.numel()
-            ):
+            goal, goal_profile = profile_torch_call(
+                lambda: _state_tensor(goal_value),
+                measure_flops=self.measure_flops,
+            )
+            self.last_reset_encoder_flops += goal_profile.flops
+            self.last_reset_encoder_seconds += goal_profile.seconds
+            if self.goal_conditioning == "concat":
+                self._validate_state(goal)
+            elif not torch.isfinite(goal).all() or goal.numel() != state.numel():
                 raise ValueError("environment goal state is invalid")
         return state, goal
 
@@ -222,7 +246,12 @@ class RawStateEnvironment:
             success = success or bool(info.get("success", False))
             if terminated or truncated or (self.stop_on_success and success):
                 break
-        state = _state_tensor(_observation_state(observation))
+        state, state_profile = profile_torch_call(
+            lambda: _state_tensor(_observation_state(observation)),
+            measure_flops=self.measure_flops,
+        )
+        self.last_encoder_flops = state_profile.flops
+        self.last_encoder_seconds = state_profile.seconds
         self._validate_state(state)
         done = bool(terminated or truncated or (self.stop_on_success and success))
         return StepResult(
@@ -230,6 +259,8 @@ class RawStateEnvironment:
             reward=total_reward,
             done=done,
             success=success,
+            encoder_flops=state_profile.flops,
+            encoder_seconds=state_profile.seconds,
         )
 
     def close(self) -> None:
@@ -301,9 +332,23 @@ def _baseline_report_fields(
             else "raw_state"
         ),
         "is_adaptive_planner_ablation": False,
-        "compute_scope": "tdmpc2_encode_and_mpc_agent_act",
+        "compute_profile_version": COMPUTE_PROFILE_VERSION,
+        "compute_scope": COMPUTE_SCOPE,
+        "compute_flop_backend": COMPUTE_FLOP_BACKEND,
         "predictor_flops_semantics": ("total_agent_act_flops_not_jump_predictor_flops"),
         "predictor_flops_measured": measure_flops,
+        "compute_measurement": {
+            "planner_flops": "whole_tdmpc2_agent_act",
+            "planner_flops_measured": measure_flops,
+            "encoder_flops_measured": measure_flops,
+            "raw_state_encoding_flops": 0,
+            "raw_state_encoding_seconds_measured": True,
+            "decision_flops": "whole_agent_act_flops_plus_reset_and_step_raw_state_conversion_flops",
+            "decision_seconds": (
+                "agent_act_latency_plus_reset_and_step_raw_state_conversion_latency"
+            ),
+            "excluded": "environment_step_and_simulator_wall_time",
+        },
         "plan_score_available": False,
         "paired_comparison_eligible": False,
         "paired_comparison_blocker": (
@@ -389,6 +434,8 @@ def _evaluate_raw_episodes(
                 goal_state if goal_state is not None else initial_state,
                 environment.step,
                 max_steps=max_steps,
+                initial_encoder_flops=environment.last_reset_encoder_flops,
+                initial_encoder_seconds=environment.last_reset_encoder_seconds,
             )
         episode_results.append(episode_result)
         clusters.append(task_label)
@@ -459,6 +506,7 @@ def evaluate_tdmpc2_ogbench(
         goal_conditioning=goal_conditioning,
         stop_on_success=stop_on_success,
         seed_numpy_reset=True,
+        measure_flops=measure_flops,
     )
     specs = [
         (str(task_id), f"task-{task_id}", {"task_id": task_id, "render_goal": False})

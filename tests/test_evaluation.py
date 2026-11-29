@@ -24,6 +24,7 @@ class FakePlanner:
             uncertainty_trace=(0.2,),
             downshifted=True,
             predictor_flops=128,
+            planner_flops=256,
             iterations_run=2,
             deadline_limited=True,
         )
@@ -52,6 +53,11 @@ class EvaluationTests(unittest.TestCase):
         self.assertEqual(result.downshifts, 1)
         self.assertEqual(result.predictor_flops, 128)
         self.assertEqual(result.predictor_flops_by_plan, (128,))
+        self.assertEqual(result.planner_flops, 256)
+        self.assertEqual(result.planner_flops_by_plan, (256,))
+        self.assertEqual(result.decision_flops, 256)
+        self.assertEqual(result.decision_flops_by_plan, (256,))
+        self.assertAlmostEqual(result.decision_seconds, result.planning_seconds)
         self.assertEqual(result.deadline_limited_plans, 1)
         self.assertEqual(len(result.planning_seconds_by_plan), 1)
         self.assertAlmostEqual(
@@ -60,6 +66,46 @@ class EvaluationTests(unittest.TestCase):
         )
         self.assertGreaterEqual(result.planning_seconds, 0.0)
         self.assertEqual(result.mean_trusted_steps, 1.0)
+
+    def test_decision_cycle_includes_reset_and_step_encoding(self) -> None:
+        initial = torch.zeros(1, 2)
+        state = {"steps": 0}
+
+        def step(action: torch.Tensor) -> StepResult:
+            state["steps"] += 1
+            count = state["steps"]
+            return StepResult(
+                latent=initial,
+                reward=0.0,
+                done=count == 2,
+                success=count == 2,
+                encoder_flops=5 if count == 1 else 7,
+                encoder_seconds=0.02 if count == 1 else 0.03,
+            )
+
+        result = evaluate_episode(
+            FakePlanner(),
+            initial,
+            torch.ones(1, 2),
+            step,
+            max_steps=10,
+            initial_encoder_flops=11,
+            initial_encoder_seconds=0.01,
+        )
+        self.assertEqual(result.reset_encoder_flops, 11)
+        self.assertEqual(result.encoder_flops, 23)
+        self.assertEqual(result.encoder_flops_by_step, (5, 7))
+        self.assertEqual(result.decision_flops, 279)
+        self.assertEqual(result.decision_flops_by_plan, (279,))
+        self.assertAlmostEqual(result.encoder_seconds, 0.06)
+        self.assertAlmostEqual(
+            result.decision_seconds, result.planning_seconds + 0.06
+        )
+        summary = summarize_episodes([result])
+        self.assertEqual(summary["decision_flops_per_step"], 279 / 2)
+        self.assertAlmostEqual(
+            summary["mean_decision_ms"], 1000.0 * result.decision_seconds
+        )
 
     def test_failed_terminal_state_does_not_continue_stepping(self) -> None:
         initial = torch.zeros(1, 2)

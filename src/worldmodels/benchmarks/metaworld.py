@@ -13,7 +13,14 @@ import torch
 from torch import Tensor
 
 from ..cache import CacheManifest, load_cache_manifest, save_trajectory_cache
-from ..compute_matching import latent_fingerprint, value_fingerprint
+from ..compute_matching import (
+    COMPUTE_FLOP_BACKEND,
+    COMPUTE_PROFILE_VERSION,
+    COMPUTE_SCOPE,
+    latent_fingerprint,
+    profile_torch_call,
+    value_fingerprint,
+)
 from ..data import Trajectory
 from ..evaluation import (
     clustered_episode_confidence_intervals,
@@ -644,13 +651,19 @@ class MetaWorldLatentEnvironment(GymnasiumLatentEnvironment):
         use_render: bool = True,
         stop_on_success: bool = True,
         latent_dtype: torch.dtype | None = None,
+        measure_flops: bool = False,
     ) -> None:
         observation_encoder = (
             rgb_observation_encoder(encoder)
             if use_render
             else state_observation_encoder(encoder)
         )
-        super().__init__(env, observation_encoder, stop_on_success=stop_on_success)
+        super().__init__(
+            env,
+            observation_encoder,
+            stop_on_success=stop_on_success,
+            measure_flops=measure_flops,
+        )
         configure_metaworld_seeded_resets(env)
         self.use_render = use_render
         self.latent_dtype = latent_dtype
@@ -661,14 +674,14 @@ class MetaWorldLatentEnvironment(GymnasiumLatentEnvironment):
         self.last_goal_target_verified = False
         self.last_goal_provenance_verified = False
 
-    def _encode(self, observation: Any) -> Tensor:
+    def _encode_latent(self, observation: Any) -> Tensor:
         if not self.use_render:
-            latent = super()._encode(observation)
+            latent = super()._encode_latent(observation)
         else:
             frame = self.env.render()
             if frame is None:
                 raise ValueError("Meta-World render() returned no image; use render_mode='rgb_array'")
-            latent = super()._encode(np.asarray(frame).copy())
+            latent = super()._encode_latent(np.asarray(frame).copy())
         return latent if self.latent_dtype is None else latent.to(self.latent_dtype)
 
     def reset(
@@ -707,12 +720,20 @@ class MetaWorldLatentEnvironment(GymnasiumLatentEnvironment):
                     "Meta-World has no generic goal-image API; provide goal_latent or "
                     "goal_observation with goal_encoder"
                 )
-            goal = goal_encoder(goal_observation)
+            goal, goal_profile = profile_torch_call(
+                lambda: goal_encoder(goal_observation),
+                measure_flops=self.measure_flops,
+            )
+            self._record_encoding(goal_profile.flops, goal_profile.seconds)
             latent_provenance_verified = True
         else:
             goal = torch.as_tensor(goal_latent)
             if goal_observation is not None and goal_encoder is not None:
-                encoded_goal = goal_encoder(goal_observation)
+                encoded_goal, goal_profile = profile_torch_call(
+                    lambda: goal_encoder(goal_observation),
+                    measure_flops=self.measure_flops,
+                )
+                self._record_encoding(goal_profile.flops, goal_profile.seconds)
                 if not isinstance(encoded_goal, Tensor) or not torch.equal(
                     goal.detach().cpu(), encoded_goal.detach().cpu()
                 ):
@@ -933,6 +954,7 @@ def evaluate_metaworld(
                 use_render=use_render,
                 stop_on_success=stop_on_success,
                 latent_dtype=next(model.parameters()).dtype,
+                measure_flops=measure_flops,
             )
             if preset.name == "simulator_oracle":
                 oracle_planners[task] = ExactSimulatorCEMPlanner(
@@ -964,6 +986,8 @@ def evaluate_metaworld(
                     goal_position = goal_positions[task]
             reset_seed = seed + episode_index
             with numpy_rng_scope(reset_seed):
+                encoder_flops_before_reset = latent_environment.encoder_flops_total
+                encoder_seconds_before_reset = latent_environment.encoder_seconds_total
                 initial_latent, goal_latent = latent_environment.reset(
                     seed=reset_seed,
                     goal_latent=goal_latent,
@@ -981,6 +1005,14 @@ def evaluate_metaworld(
                     latent_environment.step,
                     max_steps=max_steps,
                     generator=generator,
+                    initial_encoder_flops=(
+                        latent_environment.encoder_flops_total
+                        - encoder_flops_before_reset
+                    ),
+                    initial_encoder_seconds=(
+                        latent_environment.encoder_seconds_total
+                        - encoder_seconds_before_reset
+                    ),
                 )
             episode_results.append(episode_result)
             episode_clusters.append(task)
@@ -1045,6 +1077,20 @@ def evaluate_metaworld(
         "planner_config": planner_report,
         "stop_threshold_is_infinite": infinite_threshold,
         "wall_budget_per_plan": wall_budget_per_plan,
+        "compute_profile_version": COMPUTE_PROFILE_VERSION,
+        "compute_scope": COMPUTE_SCOPE,
+        "compute_flop_backend": COMPUTE_FLOP_BACKEND,
+        "compute_measurement": {
+            "planner_flops": "whole_adaptive_cem_planner",
+            "planner_flops_measured": measure_flops,
+            "encoder_flops_measured": measure_flops,
+            "decision_flops": "whole_planner_flops_plus_reset_and_step_observation_encoding",
+            "decision_seconds": (
+                "planner_latency_plus_reset_and_step_observation_encoding_latency"
+            ),
+            "encoding_latency_includes_render": use_render,
+            "excluded": "environment_step_and_simulator_wall_time",
+        },
         "episodes": episodes,
         "max_steps": max_steps,
         "seed": seed,

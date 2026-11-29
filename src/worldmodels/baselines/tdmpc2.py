@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import hashlib
 import importlib.metadata
-import inspect
 import json
 import math
 import re
@@ -367,27 +366,6 @@ class TDMPC2Planner:
         t0: bool,
         task: int | None,
     ) -> tuple[Tensor, int, str]:
-        if "with_flops" in inspect.signature(torch.profiler.profile).parameters:
-            from torch.profiler import ProfilerActivity, profile
-
-            activities = [ProfilerActivity.CPU]
-            if observation.device.type == "cuda":
-                activities.append(ProfilerActivity.CUDA)
-            with profile(
-                activities=activities,
-                record_shapes=True,
-                with_flops=True,
-                with_modules=False,
-            ) as profiler:
-                action = self.agent.act(
-                    observation,
-                    t0=t0,
-                    eval_mode=True,
-                    task=task,
-                )
-            flops = sum(event.flops for event in profiler.key_averages())
-            return action, int(flops), "torch_profiler_with_flops"
-
         from torch.utils.flop_counter import FlopCounterMode
 
         with FlopCounterMode(display=False) as counter:
@@ -455,6 +433,7 @@ class TDMPC2Planner:
             forward_passes=self._forward_passes(),
             candidate_evaluations=cfg.num_samples * cfg.iterations if cfg.mpc else 0,
             predictor_flops=predictor_flops,
+            planner_flops=predictor_flops,
             iterations_run=cfg.iterations if cfg.mpc else 0,
             deadline_limited=False,
             simulator_steps=0,

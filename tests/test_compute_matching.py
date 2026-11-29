@@ -3,6 +3,9 @@ import unittest
 import torch
 
 from worldmodels.compute_matching import (
+    COMPUTE_FLOP_BACKEND,
+    COMPUTE_PROFILE_VERSION,
+    COMPUTE_SCOPE,
     PredictorFlopCost,
     allocate_planner_budget,
     audit_cross_representation_reports,
@@ -14,6 +17,49 @@ from worldmodels.compute_matching import (
 )
 from worldmodels.config import ModelConfig, PlannerConfig
 from worldmodels.model import JumpPredictor
+
+
+def _add_decision_cycle_profile(report: dict, *, baseline: bool) -> None:
+    planner_flops = 900 if baseline else 800
+    predictor_flops = 900 if baseline else 600
+    encoder_flops = 0 if baseline else 100
+    report.update(
+        compute_profile_version=COMPUTE_PROFILE_VERSION,
+        compute_scope=COMPUTE_SCOPE,
+        compute_flop_backend=COMPUTE_FLOP_BACKEND,
+        compute_measurement={
+            "planner_flops": (
+                "whole_tdmpc2_agent_act"
+                if baseline
+                else "whole_adaptive_cem_planner"
+            ),
+            "planner_flops_measured": True,
+            "encoder_flops_measured": True,
+            "raw_state_encoding_flops": 0 if baseline else None,
+            "raw_state_encoding_seconds_measured": baseline,
+        },
+    )
+    row = report["results"][0]
+    row.update(
+        steps=1,
+        planning_calls=1,
+        predictor_flops=predictor_flops,
+        predictor_flops_by_plan=[predictor_flops],
+        planner_flops=planner_flops,
+        planner_flops_by_plan=[planner_flops],
+        planning_seconds=0.04,
+        planning_seconds_by_plan=[0.04],
+        reset_encoder_flops=encoder_flops,
+        reset_encoder_seconds=0.005,
+        encoder_flops=encoder_flops,
+        encoder_flops_by_step=[0],
+        encoder_seconds=0.01,
+        encoder_seconds_by_step=[0.005],
+        decision_flops=900,
+        decision_flops_by_plan=[900],
+        decision_seconds=0.05,
+        decision_seconds_by_plan=[0.05],
+    )
 
 
 class ComputeMatchingTests(unittest.TestCase):
@@ -297,6 +343,7 @@ class ComputeMatchingTests(unittest.TestCase):
         }
         if baseline:
             report["baseline_id"] = "tdmpc2"
+        _add_decision_cycle_profile(report, baseline=baseline)
         return report
 
     def test_cross_representation_ogbench_identity_audit_does_not_promote_comparison(
@@ -311,6 +358,106 @@ class ComputeMatchingTests(unittest.TestCase):
         self.assertEqual(report["checked_goal_identities"], 1)
         self.assertFalse(report["compute_match_verified"])
         self.assertFalse(report["scientific_comparison_eligible"])
+        self.assertTrue(report["compute_profile_verified"])
+
+    def test_cross_representation_compute_audit_requires_both_matched_budgets(
+        self,
+    ) -> None:
+        learned = self.make_ogbench_comparison_report()
+        baseline = self.make_ogbench_comparison_report(baseline=True)
+        matched = audit_cross_representation_reports(
+            learned,
+            baseline,
+            decision_flop_budget=1_000,
+            decision_wall_budget=0.06,
+        )
+        self.assertTrue(matched["passed"])
+        self.assertTrue(matched["compute_profile_verified"])
+        self.assertTrue(matched["compute_match_verified"])
+        self.assertTrue(matched["scientific_comparison_eligible"])
+        self.assertIsNone(matched["comparison_blocker"])
+        self.assertEqual(matched["compute_budget_audit"]["checked_decision_plan_pairs"], 2)
+        self.assertEqual(
+            matched["compute_budget_audit"]["learned_mean_decision_flops_per_plan"],
+            900,
+        )
+
+        for budgets in (
+            {"decision_flop_budget": 1_000},
+            {"decision_wall_budget": 0.06},
+        ):
+            with self.subTest(budgets=budgets):
+                incomplete = audit_cross_representation_reports(
+                    learned, baseline, **budgets
+                )
+                self.assertFalse(incomplete["compute_match_verified"])
+                self.assertFalse(incomplete["scientific_comparison_eligible"])
+
+    def test_cross_representation_compute_audit_rejects_budget_mismatch(
+        self,
+    ) -> None:
+        learned = self.make_ogbench_comparison_report()
+        baseline = self.make_ogbench_comparison_report(baseline=True)
+        row = baseline["results"][0]
+        row.update(
+            predictor_flops=1_800,
+            predictor_flops_by_plan=[1_800],
+            planner_flops=1_800,
+            planner_flops_by_plan=[1_800],
+            decision_flops=1_800,
+            decision_flops_by_plan=[1_800],
+        )
+        report = audit_cross_representation_reports(
+            learned,
+            baseline,
+            decision_flop_budget=1_000,
+            decision_wall_budget=0.06,
+        )
+        self.assertTrue(report["passed"])
+        self.assertTrue(report["compute_profile_verified"])
+        self.assertFalse(report["compute_match_verified"])
+        self.assertFalse(report["scientific_comparison_eligible"])
+        self.assertTrue(
+            any("exceeded the decision-FLOP budget" in error for error in report["errors"])
+        )
+        self.assertTrue(
+            any("not matched" in error for error in report["errors"])
+        )
+
+    def test_cross_representation_compute_audit_rejects_incomplete_profile(
+        self,
+    ) -> None:
+        learned = self.make_ogbench_comparison_report()
+        baseline = self.make_ogbench_comparison_report(baseline=True)
+        baseline["results"][0]["decision_flops_by_plan"] = []
+        report = audit_cross_representation_reports(
+            learned,
+            baseline,
+            decision_flop_budget=1_000,
+            decision_wall_budget=0.06,
+        )
+        self.assertFalse(report["compute_profile_verified"])
+        self.assertFalse(report["compute_match_verified"])
+        self.assertTrue(
+            any("decision_flops_by_plan" in error for error in report["errors"])
+        )
+
+    def test_cross_representation_compute_audit_validates_budget_arguments(
+        self,
+    ) -> None:
+        learned = self.make_ogbench_comparison_report()
+        baseline = self.make_ogbench_comparison_report(baseline=True)
+        for budgets in (
+            {"decision_flop_budget": 0},
+            {"decision_flop_budget": True},
+            {"decision_wall_budget": 0.0},
+            {"decision_flop_tolerance": -0.1},
+            {"decision_wall_tolerance": float("nan")},
+        ):
+            with self.subTest(budgets=budgets), self.assertRaises(ValueError):
+                audit_cross_representation_reports(
+                    learned, baseline, **budgets
+                )
 
     def test_cross_representation_ogbench_audit_rejects_identity_mismatches(
         self,
@@ -451,6 +598,7 @@ class ComputeMatchingTests(unittest.TestCase):
             report["goal_artifact_format_version"] = artifact_version
         if baseline:
             report["baseline_id"] = "tdmpc2"
+        _add_decision_cycle_profile(report, baseline=baseline)
         return report
 
     def test_cross_representation_metaworld_requires_goal_provenance(self) -> None:

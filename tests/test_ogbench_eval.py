@@ -221,7 +221,21 @@ class OGBenchEvaluationTests(unittest.TestCase):
         )
         self.assertEqual(report["summary"]["planning_calls"], 1.0)
         self.assertGreater(report["summary"]["mean_predictor_flops"], 0)
+        self.assertGreater(report["summary"]["mean_planner_flops"], 0)
+        self.assertGreater(report["summary"]["mean_decision_flops"], 0)
         self.assertTrue(all(item["predictor_flops"] > 0 for item in report["results"]))
+        self.assertTrue(
+            all(item["planner_flops"] >= item["predictor_flops"] for item in report["results"])
+        )
+        self.assertTrue(
+            all(
+                item["decision_flops"]
+                == item["planner_flops"] + item["encoder_flops"]
+                for item in report["results"]
+            )
+        )
+        self.assertEqual(report["compute_profile_version"], "decision-cycle-v1")
+        self.assertEqual(report["compute_scope"], "planner_and_observation_encoding")
         self.assertTrue(
             all(len(item["predictor_flops_by_plan"]) == 1 for item in report["results"])
         )
@@ -777,6 +791,20 @@ class SweepCommandTests(unittest.TestCase):
                             "candidate_evaluations": 20,
                             "predictor_flops": 100,
                             "predictor_flops_by_plan": [100],
+                            "planner_flops": 150,
+                            "planner_flops_by_plan": [150],
+                            "reset_encoder_flops": 10,
+                            "reset_encoder_seconds": 0.0001,
+                            "encoder_flops": 50,
+                            "encoder_flops_by_step": [50],
+                            "encoder_seconds": 0.0005,
+                            "encoder_seconds_by_step": [0.0005],
+                            "decision_flops": 200,
+                            "decision_flops_by_plan": [200],
+                            "decision_seconds": 0.001 * (seed + 1) + 0.0006,
+                            "decision_seconds_by_plan": [
+                                0.001 * (seed + 1) + 0.0006
+                            ],
                         }
                         for episode, task_id in enumerate((0, 1))
                     ],
@@ -920,6 +948,18 @@ class SweepCommandTests(unittest.TestCase):
                             "planning_seconds_by_plan": [0.8],
                             "predictor_flops": 900_000,
                             "predictor_flops_by_plan": [900_000],
+                            "planner_flops": 900_000,
+                            "planner_flops_by_plan": [900_000],
+                            "reset_encoder_flops": 0,
+                            "reset_encoder_seconds": 0.0,
+                            "encoder_flops": 0,
+                            "encoder_flops_by_step": [0],
+                            "encoder_seconds": 0.0,
+                            "encoder_seconds_by_step": [0.0],
+                            "decision_flops": 900_000,
+                            "decision_flops_by_plan": [900_000],
+                            "decision_seconds": 0.8,
+                            "decision_seconds_by_plan": [0.8],
                         }
                         for episode in range(args.episodes)
                     ],
@@ -1055,7 +1095,38 @@ class SweepCommandTests(unittest.TestCase):
                     "mean_forward_passes": 3.0,
                     "mean_candidate_evaluations": 12.0,
                 },
-                "results": [],
+                "results": [
+                    {
+                        "task": "reach-v3",
+                        "cluster_id": "reach-v3",
+                        "episode": 0,
+                        "reset_seed": 3,
+                        "success": True,
+                        "steps": 1,
+                        "total_reward": 1.0,
+                        "planning_seconds": 0.002,
+                        "planning_seconds_by_plan": [0.002],
+                        "planning_calls": 1,
+                        "downshifts": 0,
+                        "mean_trusted_steps": 1.0,
+                        "forward_passes": 3,
+                        "candidate_evaluations": 12,
+                        "predictor_flops": 100,
+                        "predictor_flops_by_plan": [100],
+                        "planner_flops": 150,
+                        "planner_flops_by_plan": [150],
+                        "reset_encoder_flops": 10,
+                        "reset_encoder_seconds": 0.0001,
+                        "encoder_flops": 50,
+                        "encoder_flops_by_step": [40],
+                        "encoder_seconds": 0.0005,
+                        "encoder_seconds_by_step": [0.0004],
+                        "decision_flops": 200,
+                        "decision_flops_by_plan": [200],
+                        "decision_seconds": 0.0026,
+                        "decision_seconds_by_plan": [0.0026],
+                    }
+                ],
             }
 
             def fake_metaworld_evaluation(*call_args, **kwargs):

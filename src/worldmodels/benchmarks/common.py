@@ -11,6 +11,7 @@ import torch
 from torch import Tensor, nn
 
 from ..cache import CacheManifest, save_trajectory_cache
+from ..compute_matching import profile_torch_call
 from ..data import Trajectory
 from ..evaluation import StepResult
 
@@ -334,16 +335,36 @@ class GymnasiumLatentEnvironment:
         env: Any,
         encoder: SingleEncoder,
         stop_on_success: bool = True,
+        measure_flops: bool = False,
     ) -> None:
         self.env = env
         self.encoder = encoder
         self.stop_on_success = stop_on_success
+        self.measure_flops = measure_flops
+        self.last_encoder_flops = 0
+        self.last_encoder_seconds = 0.0
+        self.encoder_flops_total = 0
+        self.encoder_seconds_total = 0.0
 
-    def _encode(self, observation: Any) -> Tensor:
+    def _encode_latent(self, observation: Any) -> Tensor:
         latent = self.encoder(observation)
         if not isinstance(latent, Tensor) or latent.ndim != 2:
             raise ValueError("encoder must return a single latent with shape [N, D]")
         return latent.detach()
+
+    def _record_encoding(self, flops: int, seconds: float) -> None:
+        self.last_encoder_flops = flops
+        self.last_encoder_seconds = seconds
+        self.encoder_flops_total += flops
+        self.encoder_seconds_total += seconds
+
+    def _encode(self, observation: Any) -> Tensor:
+        latent, profile = profile_torch_call(
+            lambda: self._encode_latent(observation),
+            measure_flops=self.measure_flops,
+        )
+        self._record_encoding(profile.flops, profile.seconds)
+        return latent
 
     def step(self, action: Tensor) -> StepResult:
         if not isinstance(action, Tensor) or action.ndim != 1:
@@ -360,6 +381,8 @@ class GymnasiumLatentEnvironment:
             reward=float(reward),
             done=done,
             success=success,
+            encoder_flops=self.last_encoder_flops,
+            encoder_seconds=self.last_encoder_seconds,
         )
 
     def close(self) -> None:

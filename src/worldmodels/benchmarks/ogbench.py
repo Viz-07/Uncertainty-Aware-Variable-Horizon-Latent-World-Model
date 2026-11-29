@@ -15,6 +15,9 @@ from torch import Tensor
 
 from ..cache import CacheManifest
 from ..compute_matching import (
+    COMPUTE_FLOP_BACKEND,
+    COMPUTE_PROFILE_VERSION,
+    COMPUTE_SCOPE,
     latent_fingerprint,
     mapping_fingerprint,
     value_fingerprint,
@@ -475,11 +478,13 @@ class OGBenchLatentEnvironment(GymnasiumLatentEnvironment):
         encoder: Callable[[Tensor], Tensor],
         render_goal: bool = True,
         stop_on_success: bool = True,
+        measure_flops: bool = False,
     ) -> None:
         super().__init__(
             env,
             rgb_observation_encoder(encoder),
             stop_on_success=stop_on_success,
+            measure_flops=measure_flops,
         )
         self.render_goal = render_goal
         self.last_initial_environment_sha256: str | None = None
@@ -591,7 +596,11 @@ def evaluate_ogbench(
             measure_flops=measure_flops,
         )
     )
-    latent_environment = OGBenchLatentEnvironment(env, encoder)
+    latent_environment = OGBenchLatentEnvironment(
+        env,
+        encoder,
+        measure_flops=measure_flops,
+    )
     generator = torch.Generator(device=device).manual_seed(seed + 1000)
     results = []
     episode_results = []
@@ -600,6 +609,8 @@ def evaluate_ogbench(
         for episode_index in episode_indices:
             task_id = task_ids[episode_index % len(task_ids)]
             with numpy_rng_scope(seed + episode_index):
+                encoder_flops_before_reset = latent_environment.encoder_flops_total
+                encoder_seconds_before_reset = latent_environment.encoder_seconds_total
                 initial_latent, goal_latent = latent_environment.reset(
                     seed=seed + episode_index,
                     task_id=task_id,
@@ -612,6 +623,14 @@ def evaluate_ogbench(
                     latent_environment.step,
                     max_steps=max_steps,
                     generator=generator,
+                    initial_encoder_flops=(
+                        latent_environment.encoder_flops_total
+                        - encoder_flops_before_reset
+                    ),
+                    initial_encoder_seconds=(
+                        latent_environment.encoder_seconds_total
+                        - encoder_seconds_before_reset
+                    ),
                 )
             episode_results.append(episode_result)
             episode_clusters.append(f"task-{task_id}")
@@ -657,6 +676,19 @@ def evaluate_ogbench(
         "planner_config": planner_report,
         "stop_threshold_is_infinite": infinite_threshold,
         "wall_budget_per_plan": wall_budget_per_plan,
+        "compute_profile_version": COMPUTE_PROFILE_VERSION,
+        "compute_scope": COMPUTE_SCOPE,
+        "compute_flop_backend": COMPUTE_FLOP_BACKEND,
+        "compute_measurement": {
+            "planner_flops": "whole_adaptive_cem_planner",
+            "planner_flops_measured": measure_flops,
+            "encoder_flops_measured": measure_flops,
+            "decision_flops": "whole_planner_flops_plus_reset_and_step_observation_encoding",
+            "decision_seconds": (
+                "planner_latency_plus_reset_and_step_observation_encoding_latency"
+            ),
+            "excluded": "environment_step_render_and_simulator_wall_time",
+        },
         "episodes": episodes,
         "max_steps": max_steps,
         "seed": seed,

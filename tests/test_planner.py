@@ -108,6 +108,9 @@ class AdaptiveCEMPlannerTests(unittest.TestCase):
             coarse.predictor_flops // coarse.forward_passes,
         )
         self.assertEqual(fine.predictor_flops, coarse.predictor_flops * 2)
+        self.assertGreaterEqual(coarse.planner_flops, coarse.predictor_flops)
+        self.assertGreaterEqual(fine.planner_flops, fine.predictor_flops)
+        self.assertGreaterEqual(fine.planner_flops, coarse.planner_flops * 2)
 
     def test_no_downshift_retains_truncation_while_no_refinement_scores_full_rollout(
         self,

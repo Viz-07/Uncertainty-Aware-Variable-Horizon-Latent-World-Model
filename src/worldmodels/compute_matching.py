@@ -3,14 +3,49 @@ from __future__ import annotations
 import hashlib
 import math
 import re
-from collections.abc import Mapping
+import time
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
-from typing import Any
+from typing import Any, TypeVar
 
 import torch
 from torch import Tensor, nn
 
 from .config import PlannerConfig
+
+T = TypeVar("T")
+COMPUTE_PROFILE_VERSION = "decision-cycle-v1"
+COMPUTE_SCOPE = "planner_and_observation_encoding"
+COMPUTE_FLOP_BACKEND = "torch.utils.flop_counter.FlopCounterMode"
+
+
+@dataclass(frozen=True)
+class CallProfile:
+    flops: int
+    seconds: float
+
+
+def profile_torch_call(
+    call: Callable[[], T],
+    *,
+    measure_flops: bool,
+) -> tuple[T, CallProfile]:
+    cuda_available = torch.cuda.is_available()
+    if cuda_available:
+        torch.cuda.synchronize()
+    started = time.perf_counter()
+    if measure_flops:
+        from torch.utils.flop_counter import FlopCounterMode
+
+        with FlopCounterMode(display=False) as counter:
+            value = call()
+        flops = int(counter.get_total_flops())
+    else:
+        value = call()
+        flops = 0
+    if cuda_available:
+        torch.cuda.synchronize()
+    return value, CallProfile(flops=flops, seconds=time.perf_counter() - started)
 
 
 @dataclass(frozen=True)
@@ -521,10 +556,313 @@ def _validate_comparison_schedule(
         errors.append(f"{label} report is truncated or has unscheduled episode indices")
 
 
+def _profile_trace(
+    row: Mapping[str, Any],
+    field: str,
+    expected_length: int,
+    kind: str,
+    prefix: str,
+    errors: list[str],
+) -> list[int] | list[float] | None:
+    value = row.get(field)
+    if not isinstance(value, (list, tuple)):
+        errors.append(f"{prefix} is missing {field}")
+        return None
+    if len(value) != expected_length:
+        errors.append(
+            f"{prefix} has {len(value)} {field} values; expected {expected_length}"
+        )
+        return None
+    converted: list[int] | list[float] = []
+    for item in value:
+        if kind == "int":
+            if isinstance(item, bool) or not isinstance(item, int) or item < 0:
+                errors.append(f"{prefix} has an invalid nonnegative integer in {field}")
+                return None
+            converted.append(item)
+        else:
+            if (
+                isinstance(item, bool)
+                or not isinstance(item, (int, float))
+                or not math.isfinite(item)
+                or item < 0
+            ):
+                errors.append(f"{prefix} has an invalid finite duration in {field}")
+                return None
+            converted.append(float(item))
+    return converted
+
+
+def _validate_decision_cycle_report(
+    report: Mapping[str, Any],
+    rows: list[Mapping[str, Any]],
+    *,
+    label: str,
+    errors: list[str],
+) -> bool:
+    before = len(errors)
+    if report.get("compute_profile_version") != COMPUTE_PROFILE_VERSION:
+        errors.append(f"{label} report has an unsupported compute profile version")
+    if report.get("compute_scope") != COMPUTE_SCOPE:
+        errors.append(f"{label} report has an unsupported compute scope")
+    if report.get("compute_flop_backend") != COMPUTE_FLOP_BACKEND:
+        errors.append(f"{label} report does not use the canonical FLOP backend")
+    measurement = report.get("compute_measurement")
+    if not isinstance(measurement, Mapping):
+        errors.append(f"{label} report has no compute measurement metadata")
+    else:
+        for field in ("planner_flops_measured", "encoder_flops_measured"):
+            if measurement.get(field) is not True:
+                errors.append(f"{label} report does not measure {field}")
+
+    integer_fields = (
+        "predictor_flops",
+        "planner_flops",
+        "reset_encoder_flops",
+        "encoder_flops",
+        "decision_flops",
+    )
+    duration_fields = (
+        "planning_seconds",
+        "reset_encoder_seconds",
+        "encoder_seconds",
+        "decision_seconds",
+    )
+    for index, row in enumerate(rows):
+        prefix = f"{label} episode row {index}"
+        calls = row.get("planning_calls")
+        steps = row.get("steps")
+        if isinstance(calls, bool) or not isinstance(calls, int) or calls < 1:
+            errors.append(f"{prefix} has no positive planning_calls count")
+            continue
+        if isinstance(steps, bool) or not isinstance(steps, int) or steps < 1:
+            errors.append(f"{prefix} has no positive steps count")
+            continue
+        valid = True
+        for field in integer_fields:
+            value = row.get(field)
+            if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+                errors.append(f"{prefix} has an invalid nonnegative integer {field}")
+                valid = False
+        for field in duration_fields:
+            value = row.get(field)
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or not math.isfinite(value)
+                or value < 0
+            ):
+                errors.append(f"{prefix} has an invalid finite duration {field}")
+                valid = False
+        if not valid:
+            continue
+
+        plan_int_traces = {
+            "predictor_flops_by_plan": "predictor_flops",
+            "planner_flops_by_plan": "planner_flops",
+            "decision_flops_by_plan": "decision_flops",
+        }
+        plan_float_traces = {
+            "planning_seconds_by_plan": "planning_seconds",
+            "decision_seconds_by_plan": "decision_seconds",
+        }
+        step_int_traces = {"encoder_flops_by_step": "encoder_flops"}
+        step_float_traces = {"encoder_seconds_by_step": "encoder_seconds"}
+        traces: dict[str, list[int] | list[float]] = {}
+        for fields, length, kind in (
+            (plan_int_traces, calls, "int"),
+            (plan_float_traces, calls, "float"),
+            (step_int_traces, steps, "int"),
+            (step_float_traces, steps, "float"),
+        ):
+            for field in fields:
+                trace = _profile_trace(row, field, length, kind, prefix, errors)
+                if trace is None:
+                    valid = False
+                else:
+                    traces[field] = trace
+        if not valid:
+            continue
+        for fields in (
+            plan_int_traces,
+            plan_float_traces,
+        ):
+            for field, total_field in fields.items():
+                trace = traces[field]
+                total = row[total_field]
+                if isinstance(total, int):
+                    matches = sum(trace) == total
+                else:
+                    matches = math.isclose(
+                        sum(trace), total, rel_tol=1e-6, abs_tol=1e-9
+                    )
+                if not matches:
+                    errors.append(f"{prefix} has inconsistent aggregate {total_field}")
+        if row["encoder_flops"] != row["reset_encoder_flops"] + sum(
+            traces["encoder_flops_by_step"]
+        ):
+            errors.append(f"{prefix} has inconsistent aggregate encoder_flops")
+        if not math.isclose(
+            row["encoder_seconds"],
+            row["reset_encoder_seconds"] + sum(traces["encoder_seconds_by_step"]),
+            rel_tol=1e-6,
+            abs_tol=1e-9,
+        ):
+            errors.append(f"{prefix} has inconsistent aggregate encoder_seconds")
+        if row["decision_flops"] != row["planner_flops"] + row["encoder_flops"]:
+            errors.append(f"{prefix} has inconsistent aggregate decision_flops")
+        if not math.isclose(
+            row["decision_seconds"],
+            row["planning_seconds"] + row["encoder_seconds"],
+            rel_tol=1e-6,
+            abs_tol=1e-9,
+        ):
+            errors.append(f"{prefix} has inconsistent aggregate decision_seconds")
+        if row["planner_flops"] < row["predictor_flops"]:
+            errors.append(f"{prefix} planner FLOPs exclude measured predictor FLOPs")
+    return len(errors) == before
+
+
+def _audit_decision_cycle_budgets(
+    learned_rows: Mapping[tuple[Any, ...], Mapping[str, Any]],
+    baseline_rows: Mapping[tuple[Any, ...], Mapping[str, Any]],
+    *,
+    decision_flop_budget: int | None,
+    decision_flop_tolerance: float,
+    decision_wall_budget: float | None,
+    decision_wall_tolerance: float,
+    profiles_valid: bool,
+    errors: list[str],
+) -> dict[str, Any]:
+    keys = sorted(set(learned_rows) & set(baseline_rows), key=repr)
+    result: dict[str, Any] = {
+        "decision_flop_budget_per_plan": decision_flop_budget,
+        "decision_flop_tolerance": decision_flop_tolerance,
+        "decision_wall_budget_seconds_per_plan": decision_wall_budget,
+        "decision_wall_tolerance": decision_wall_tolerance,
+        "checked_decision_episode_pairs": len(keys),
+        "checked_decision_plan_pairs": 0,
+        "decision_flop_match_verified": False,
+        "decision_wall_match_verified": False,
+        "learned_mean_decision_flops_per_plan": None,
+        "baseline_mean_decision_flops_per_plan": None,
+        "decision_flop_relative_difference": None,
+        "max_decision_flop_budget_ratio": None,
+        "learned_mean_decision_ms_per_plan": None,
+        "baseline_mean_decision_ms_per_plan": None,
+        "decision_wall_relative_difference": None,
+        "max_decision_wall_budget_ratio": None,
+    }
+    if not profiles_valid or not keys:
+        return result
+
+    checked_plans = sum(
+        int(learned_rows[key]["planning_calls"])
+        + int(baseline_rows[key]["planning_calls"])
+        for key in keys
+    )
+    result["checked_decision_plan_pairs"] = checked_plans
+    if decision_flop_budget is not None:
+        local_errors: list[str] = []
+        max_ratio = 0.0
+        for label, rows in (("learned", learned_rows), ("baseline", baseline_rows)):
+            for key in keys:
+                for value in rows[key]["decision_flops_by_plan"]:
+                    ratio = value / decision_flop_budget
+                    max_ratio = max(max_ratio, ratio)
+                    if ratio > 1.0 + decision_flop_tolerance:
+                        local_errors.append(
+                            f"{label} episode {key[1]} exceeded the decision-FLOP budget"
+                        )
+        learned_calls = sum(int(learned_rows[key]["planning_calls"]) for key in keys)
+        baseline_calls = sum(int(baseline_rows[key]["planning_calls"]) for key in keys)
+        learned_mean = sum(int(learned_rows[key]["decision_flops"]) for key in keys) / (
+            learned_calls
+        )
+        baseline_mean = sum(
+            int(baseline_rows[key]["decision_flops"]) for key in keys
+        ) / baseline_calls
+        difference = abs(learned_mean - baseline_mean) / max(
+            learned_mean, baseline_mean, 1.0
+        )
+        result.update(
+            learned_mean_decision_flops_per_plan=learned_mean,
+            baseline_mean_decision_flops_per_plan=baseline_mean,
+            decision_flop_relative_difference=difference,
+            max_decision_flop_budget_ratio=max_ratio,
+        )
+        if difference > decision_flop_tolerance:
+            local_errors.append(
+                "learned and baseline mean decision FLOPs per plan are not matched"
+            )
+        result["decision_flop_match_verified"] = not local_errors
+        errors.extend(local_errors)
+
+    if decision_wall_budget is not None:
+        local_errors = []
+        max_ratio = 0.0
+        for label, rows in (("learned", learned_rows), ("baseline", baseline_rows)):
+            for key in keys:
+                for value in rows[key]["decision_seconds_by_plan"]:
+                    ratio = value / decision_wall_budget
+                    max_ratio = max(max_ratio, ratio)
+                    if ratio > 1.0 + decision_wall_tolerance:
+                        local_errors.append(
+                            f"{label} episode {key[1]} exceeded the decision wall-time budget"
+                        )
+        learned_calls = sum(int(learned_rows[key]["planning_calls"]) for key in keys)
+        baseline_calls = sum(int(baseline_rows[key]["planning_calls"]) for key in keys)
+        learned_mean = sum(
+            float(learned_rows[key]["decision_seconds"]) for key in keys
+        ) / learned_calls
+        baseline_mean = sum(
+            float(baseline_rows[key]["decision_seconds"]) for key in keys
+        ) / baseline_calls
+        difference = abs(learned_mean - baseline_mean) / max(
+            learned_mean, baseline_mean, 1e-12
+        )
+        result.update(
+            learned_mean_decision_ms_per_plan=1000.0 * learned_mean,
+            baseline_mean_decision_ms_per_plan=1000.0 * baseline_mean,
+            decision_wall_relative_difference=difference,
+            max_decision_wall_budget_ratio=max_ratio,
+        )
+        if difference > decision_wall_tolerance:
+            local_errors.append(
+                "learned and baseline mean decision wall time per plan is not matched"
+            )
+        result["decision_wall_match_verified"] = not local_errors
+        errors.extend(local_errors)
+    return result
+
+
 def audit_cross_representation_reports(
     learned_report: Mapping[str, Any],
     baseline_report: Mapping[str, Any],
+    *,
+    decision_flop_budget: int | None = None,
+    decision_flop_tolerance: float = 0.1,
+    decision_wall_budget: float | None = None,
+    decision_wall_tolerance: float = 0.1,
 ) -> dict[str, Any]:
+    if decision_flop_budget is not None and (
+        isinstance(decision_flop_budget, bool)
+        or not isinstance(decision_flop_budget, int)
+        or decision_flop_budget < 1
+    ):
+        raise ValueError("decision FLOP budget must be a positive integer")
+    if decision_wall_budget is not None and (
+        isinstance(decision_wall_budget, bool)
+        or not math.isfinite(decision_wall_budget)
+        or decision_wall_budget <= 0
+    ):
+        raise ValueError("decision wall budget must be positive and finite")
+    for name, value in (
+        ("decision FLOP tolerance", decision_flop_tolerance),
+        ("decision wall tolerance", decision_wall_tolerance),
+    ):
+        if isinstance(value, bool) or not math.isfinite(value) or value < 0:
+            raise ValueError(f"{name} must be nonnegative and finite")
     learned = _comparison_payload(learned_report)
     baseline = _comparison_payload(baseline_report)
     errors: list[str] = []
@@ -709,19 +1047,76 @@ def audit_cross_representation_reports(
                     "SHA-256 identity"
                 )
 
-    passed = not errors and checked_episode_pairs > 0
+    identity_passed = not errors and checked_episode_pairs > 0
+    identity_errors = list(errors)
+    compute_errors: list[str] = []
+    learned_profile_valid = _validate_decision_cycle_report(
+        learned,
+        learned_results,
+        label="learned",
+        errors=compute_errors,
+    )
+    baseline_profile_valid = _validate_decision_cycle_report(
+        baseline,
+        baseline_results,
+        label="baseline",
+        errors=compute_errors,
+    )
+    learned_measurement = learned.get("compute_measurement")
+    baseline_measurement = baseline.get("compute_measurement")
+    if not isinstance(learned_measurement, Mapping) or learned_measurement.get(
+        "planner_flops"
+    ) != "whole_adaptive_cem_planner":
+        compute_errors.append("learned report does not profile the whole CEM planner")
+    if not isinstance(baseline_measurement, Mapping) or baseline_measurement.get(
+        "planner_flops"
+    ) != "whole_tdmpc2_agent_act":
+        compute_errors.append("baseline report does not profile the whole TD-MPC2 agent")
+    compute_profile_verified = (
+        learned_profile_valid
+        and baseline_profile_valid
+        and not compute_errors
+        and checked_episode_pairs > 0
+    )
+    budget_audit = _audit_decision_cycle_budgets(
+        learned_rows,
+        baseline_rows,
+        decision_flop_budget=decision_flop_budget,
+        decision_flop_tolerance=decision_flop_tolerance,
+        decision_wall_budget=decision_wall_budget,
+        decision_wall_tolerance=decision_wall_tolerance,
+        profiles_valid=compute_profile_verified,
+        errors=compute_errors,
+    )
+    compute_match_verified = bool(
+        identity_passed
+        and compute_profile_verified
+        and budget_audit["decision_flop_match_verified"]
+        and budget_audit["decision_wall_match_verified"]
+    )
+    if not identity_passed:
+        blocker = "reset and goal identity audit failed"
+    elif not compute_profile_verified:
+        blocker = "canonical decision-cycle compute profiles are missing or invalid"
+    elif not compute_match_verified:
+        blocker = (
+            "both decision-FLOP and decision-wall budgets must be supplied and matched"
+        )
+    else:
+        blocker = None
+    all_errors = identity_errors + compute_errors
     return {
-        "passed": passed,
+        "passed": identity_passed,
         "benchmark": benchmark,
         "seed": learned_seed if learned_seed == baseline_seed else None,
         "checked_episode_pairs": checked_episode_pairs,
         "checked_initial_identities": checked_initial_identities,
         "checked_goal_identities": checked_goal_identities,
-        "reset_goal_audit_passed": passed,
-        "compute_match_verified": False,
-        "scientific_comparison_eligible": False,
-        "comparison_blocker": (
-            "unified end-to-end compute profile and matched-budget audit are still required"
-        ),
-        "errors": errors,
+        "reset_goal_audit_passed": identity_passed,
+        "compute_profile_verified": compute_profile_verified,
+        "compute_match_verified": compute_match_verified,
+        "scientific_comparison_eligible": compute_match_verified,
+        "comparison_blocker": blocker,
+        "compute_budget_audit": budget_audit,
+        "errors": all_errors,
     }

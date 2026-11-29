@@ -6,7 +6,6 @@ import json
 import math
 import time
 from collections.abc import Mapping, Sequence
-from contextlib import nullcontext
 from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Any
@@ -771,10 +770,23 @@ def run_audit_tdmpc2_comparison(args: argparse.Namespace) -> dict[str, object]:
     baseline = _select_comparison_report(
         baseline_payload, args.baseline_sweep_key, merge_runs=True
     )
-    audit = audit_cross_representation_reports(learned, baseline)
+    audit = audit_cross_representation_reports(
+        learned,
+        baseline,
+        decision_flop_budget=getattr(args, "decision_flop_budget_per_plan", None),
+        decision_flop_tolerance=getattr(args, "decision_flop_tolerance", 0.1),
+        decision_wall_budget=getattr(
+            args, "decision_wall_budget_seconds_per_plan", None
+        ),
+        decision_wall_tolerance=getattr(args, "decision_wall_tolerance", 0.1),
+    )
+    compute_requested = (
+        getattr(args, "decision_flop_budget_per_plan", None) is not None
+        or getattr(args, "decision_wall_budget_seconds_per_plan", None) is not None
+    )
     report: dict[str, object] = {
         "baseline_id": "tdmpc2",
-        "audit_type": "cross_representation_reset_goal_identity",
+        "audit_type": "cross_representation_reset_goal_and_decision_cycle_compute",
         "learned_report": str(Path(args.learned_report).resolve()),
         "baseline_report": str(Path(args.baseline_report).resolve()),
         "learned_report_identity": learned_identity,
@@ -783,12 +795,25 @@ def run_audit_tdmpc2_comparison(args: argparse.Namespace) -> dict[str, object]:
         "baseline_sweep_key": args.baseline_sweep_key,
         "reset_goal_audit": audit,
         "paired_sweep_supported": False,
-        "scientific_status": "identity_audit_only_not_a_scientific_comparison",
+        "scientific_status": (
+            "eligible_compute_matched_comparison"
+            if audit["scientific_comparison_eligible"]
+            else (
+                "compute_audit_failed_not_a_scientific_comparison"
+                if compute_requested
+                else "identity_audit_only_not_a_scientific_comparison"
+            )
+        ),
     }
     _write_json_report(report, args.output)
     if not audit["passed"]:
         raise ValueError(
             "cross-representation identity audit failed: "
+            + "; ".join(audit["errors"][:5])
+        )
+    if compute_requested and not audit["compute_match_verified"]:
+        raise ValueError(
+            "cross-representation compute audit failed: "
             + "; ".join(audit["errors"][:5])
         )
     return report
@@ -1900,6 +1925,41 @@ def _pooled_episode_confidence_intervals(
                     predictor_flops_by_plan=tuple(
                         int(value) for value in item.get("predictor_flops_by_plan", ())
                     ),
+                    planner_flops=int(item.get("planner_flops", 0)),
+                    planner_flops_by_plan=tuple(
+                        int(value) for value in item.get("planner_flops_by_plan", ())
+                    ),
+                    planning_seconds_by_plan=tuple(
+                        float(value)
+                        for value in item.get("planning_seconds_by_plan", ())
+                    ),
+                    deadline_limited_plans=int(item.get("deadline_limited_plans", 0)),
+                    simulator_steps=int(item.get("simulator_steps", 0)),
+                    simulator_steps_by_plan=tuple(
+                        int(value) for value in item.get("simulator_steps_by_plan", ())
+                    ),
+                    reset_encoder_flops=int(item.get("reset_encoder_flops", 0)),
+                    reset_encoder_seconds=float(
+                        item.get("reset_encoder_seconds", 0.0)
+                    ),
+                    encoder_flops=int(item.get("encoder_flops", 0)),
+                    encoder_flops_by_step=tuple(
+                        int(value) for value in item.get("encoder_flops_by_step", ())
+                    ),
+                    encoder_seconds=float(item.get("encoder_seconds", 0.0)),
+                    encoder_seconds_by_step=tuple(
+                        float(value)
+                        for value in item.get("encoder_seconds_by_step", ())
+                    ),
+                    decision_flops=int(item.get("decision_flops", 0)),
+                    decision_flops_by_plan=tuple(
+                        int(value) for value in item.get("decision_flops_by_plan", ())
+                    ),
+                    decision_seconds=float(item.get("decision_seconds", 0.0)),
+                    decision_seconds_by_plan=tuple(
+                        float(value)
+                        for value in item.get("decision_seconds_by_plan", ())
+                    ),
                 )
             )
             cluster_labels.append(str(cluster_id))
@@ -1964,6 +2024,13 @@ def _summarize_sweep_runs(
             "total_predictor_flops",
             "predictor_flops_per_episode",
             "predictor_flops_per_step",
+            "total_planner_flops",
+            "planner_flops_per_episode",
+            "planner_flops_per_step",
+            "total_encoder_flops",
+            "total_decision_flops",
+            "decision_flops_per_episode",
+            "decision_flops_per_step",
         ):
             values = [
                 float(run[metric])
@@ -2124,9 +2191,6 @@ def run_sweep(args: argparse.Namespace) -> dict[str, object]:
         if (preset, seed) not in completed
     ]
     if pending:
-        if args.measure_flops:
-            from torch.utils.flop_counter import FlopCounterMode
-
         model_load_seconds = 0.0
         for preset, seed in pending:
             assignment = assignments[(preset, seed)]
@@ -2188,58 +2252,59 @@ def run_sweep(args: argparse.Namespace) -> dict[str, object]:
                     ),
                 }
             evaluation_started = time.perf_counter()
-            counter = (
-                FlopCounterMode(display=False)
-                if args.measure_flops
-                else nullcontext()
-            )
-            with counter as flop_counter:
-                if args.benchmark == "ogbench":
-                    evaluation = evaluate_ogbench(
-                        model,
-                        encoder,
-                        args.env,
-                        reference_cache=args.reference_cache,
-                        preset_name=preset,
-                        planner_overrides=planner_overrides,
-                        stop_threshold=args.stop_threshold,
-                        wall_budget_per_plan=wall_budget,
-                        episodes=args.episodes,
-                        max_steps=args.max_steps,
-                        seed=seed,
-                        device=device,
-                        task_ids=args.task_ids,
-                        max_reference_states=args.max_reference_states,
-                        measure_flops=args.measure_flops,
-                        **_evaluation_bootstrap_options(args),
-                    )
-                else:
-                    evaluation = evaluate_metaworld(
-                        model,
-                        encoder,
-                        args.tasks,
-                        args.goal_latents,
-                        reference_cache=args.reference_cache,
-                        preset_name=preset,
-                        planner_overrides=planner_overrides,
-                        stop_threshold=args.stop_threshold,
-                        wall_budget_per_plan=wall_budget,
-                        episodes=args.episodes,
-                        max_steps=args.max_steps,
-                        seed=seed,
-                        device=device,
-                        max_reference_states=args.max_reference_states,
-                        measure_flops=args.measure_flops,
-                        environment_version_match=environment_version_match,
-                        **_evaluation_bootstrap_options(args),
-                    )
-            total_flops = (
-                flop_counter.get_total_flops() if args.measure_flops else None
-            )
+            if args.benchmark == "ogbench":
+                evaluation = evaluate_ogbench(
+                    model,
+                    encoder,
+                    args.env,
+                    reference_cache=args.reference_cache,
+                    preset_name=preset,
+                    planner_overrides=planner_overrides,
+                    stop_threshold=args.stop_threshold,
+                    wall_budget_per_plan=wall_budget,
+                    episodes=args.episodes,
+                    max_steps=args.max_steps,
+                    seed=seed,
+                    device=device,
+                    task_ids=args.task_ids,
+                    max_reference_states=args.max_reference_states,
+                    measure_flops=args.measure_flops,
+                    **_evaluation_bootstrap_options(args),
+                )
+            else:
+                evaluation = evaluate_metaworld(
+                    model,
+                    encoder,
+                    args.tasks,
+                    args.goal_latents,
+                    reference_cache=args.reference_cache,
+                    preset_name=preset,
+                    planner_overrides=planner_overrides,
+                    stop_threshold=args.stop_threshold,
+                    wall_budget_per_plan=wall_budget,
+                    episodes=args.episodes,
+                    max_steps=args.max_steps,
+                    seed=seed,
+                    device=device,
+                    max_reference_states=args.max_reference_states,
+                    measure_flops=args.measure_flops,
+                    environment_version_match=environment_version_match,
+                    **_evaluation_bootstrap_options(args),
+                )
             total_steps = sum(int(result["steps"]) for result in evaluation["results"])
             total_predictor_flops = sum(
                 int(result["predictor_flops"]) for result in evaluation["results"]
             )
+            total_planner_flops = sum(
+                int(result["planner_flops"]) for result in evaluation["results"]
+            )
+            total_encoder_flops = sum(
+                int(result["encoder_flops"]) for result in evaluation["results"]
+            )
+            total_decision_flops = sum(
+                int(result["decision_flops"]) for result in evaluation["results"]
+            )
+            total_flops = total_decision_flops if args.measure_flops else None
             runs.append(
                 {
                     "benchmark": args.benchmark,
@@ -2279,6 +2344,35 @@ def run_sweep(args: argparse.Namespace) -> dict[str, object]:
                     ),
                     "predictor_flops_per_step": (
                         total_predictor_flops / total_steps
+                        if args.measure_flops and total_steps
+                        else None
+                    ),
+                    "total_planner_flops": (
+                        total_planner_flops if args.measure_flops else None
+                    ),
+                    "planner_flops_per_episode": (
+                        total_planner_flops / args.episodes
+                        if args.measure_flops
+                        else None
+                    ),
+                    "planner_flops_per_step": (
+                        total_planner_flops / total_steps
+                        if args.measure_flops and total_steps
+                        else None
+                    ),
+                    "total_encoder_flops": (
+                        total_encoder_flops if args.measure_flops else None
+                    ),
+                    "total_decision_flops": (
+                        total_decision_flops if args.measure_flops else None
+                    ),
+                    "decision_flops_per_episode": (
+                        total_decision_flops / args.episodes
+                        if args.measure_flops
+                        else None
+                    ),
+                    "decision_flops_per_step": (
+                        total_decision_flops / total_steps
                         if args.measure_flops and total_steps
                         else None
                     ),
@@ -2421,12 +2515,18 @@ def main() -> None:
 
     audit_tdmpc2 = subparsers.add_parser(
         "audit-tdmpc2-comparison",
-        help="audit reset/goal identity before comparing learned and TD-MPC2 reports",
+        help="audit reset/goal identity and optional matched decision-cycle budgets",
     )
     audit_tdmpc2.add_argument("--learned-report", required=True)
     audit_tdmpc2.add_argument("--baseline-report", required=True)
     audit_tdmpc2.add_argument("--learned-sweep-key")
     audit_tdmpc2.add_argument("--baseline-sweep-key")
+    audit_tdmpc2.add_argument("--decision-flop-budget-per-plan", type=int)
+    audit_tdmpc2.add_argument("--decision-flop-tolerance", type=float, default=0.1)
+    audit_tdmpc2.add_argument(
+        "--decision-wall-budget-seconds-per-plan", type=float
+    )
+    audit_tdmpc2.add_argument("--decision-wall-tolerance", type=float, default=0.1)
     audit_tdmpc2.add_argument("--output", required=True)
     audit_tdmpc2.set_defaults(handler=run_audit_tdmpc2_comparison)
 

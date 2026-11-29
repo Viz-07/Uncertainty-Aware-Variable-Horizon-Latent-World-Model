@@ -133,6 +133,7 @@ class MetaWorldEvaluationTests(unittest.TestCase):
                 max_steps=5,
                 seed=7,
                 use_render=False,
+                measure_flops=True,
                 env_factory=lambda task: environments[task],
                 bootstrap_resamples=32,
             )
@@ -174,6 +175,30 @@ class MetaWorldEvaluationTests(unittest.TestCase):
         self.assertEqual(report["planner_config"]["time_budget_seconds"], 0.1)
         self.assertEqual(report["wall_budget_per_plan"], 0.1)
         self.assertIsNone(report["planner_config"]["stop_threshold"])
+        self.assertEqual(report["compute_profile_version"], "decision-cycle-v1")
+        self.assertEqual(report["compute_scope"], "planner_and_observation_encoding")
+        self.assertEqual(
+            report["compute_flop_backend"],
+            "torch.utils.flop_counter.FlopCounterMode",
+        )
+        self.assertTrue(report["compute_measurement"]["planner_flops_measured"])
+        self.assertTrue(report["compute_measurement"]["encoder_flops_measured"])
+        self.assertGreater(report["summary"]["mean_planner_flops"], 0)
+        self.assertGreater(report["summary"]["mean_decision_flops"], 0)
+        self.assertGreater(report["summary"]["mean_decision_ms"], 0.0)
+        self.assertTrue(
+            all(
+                item["decision_flops"]
+                == item["planner_flops"] + item["encoder_flops"]
+                for item in report["results"]
+            )
+        )
+        self.assertTrue(
+            all(len(item["decision_flops_by_plan"]) == 1 for item in report["results"])
+        )
+        self.assertTrue(
+            all(len(item["decision_seconds_by_plan"]) == 1 for item in report["results"])
+        )
 
     def test_episode_numpy_rng_is_seeded_and_restored(self) -> None:
         def evaluate() -> dict:

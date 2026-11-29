@@ -48,6 +48,16 @@ class FakeAgent:
         return torch.tensor([0.25, -0.25])
 
 
+class FakeFlopAgent(FakeAgent):
+    def __init__(self, input_size: int = 4) -> None:
+        super().__init__(input_size)
+        self.projection = torch.nn.Linear(input_size, 2, bias=False)
+
+    def act(self, obs, t0=False, eval_mode=False, task=None):
+        self.calls.append((obs.clone(), t0, eval_mode, task))
+        return self.projection(obs)
+
+
 class FakeOGBenchEnvironment:
     def __init__(self) -> None:
         self.action_space = SimpleNamespace(
@@ -200,7 +210,11 @@ class TDMPC2EvaluationTests(unittest.TestCase):
         )
         self.assertIsNotNone(report["results"][0]["initial_environment_sha256"])
         self.assertIsNotNone(report["results"][0]["goal_environment_sha256"])
-        self.assertEqual(report["compute_scope"], "tdmpc2_encode_and_mpc_agent_act")
+        self.assertEqual(report["compute_scope"], "planner_and_observation_encoding")
+        self.assertEqual(
+            report["compute_flop_backend"],
+            "torch.utils.flop_counter.FlopCounterMode",
+        )
         self.assertFalse(report["paired_comparison_eligible"])
         self.assertEqual(
             report["scientific_status"], "engineering_evaluation_not_promoted"
@@ -209,6 +223,44 @@ class TDMPC2EvaluationTests(unittest.TestCase):
         self.assertEqual(report["results"][0]["task_id"], 1)
         self.assertEqual(report["results"][0]["reset_seed"], 5)
         self.assertIsNotNone(report["results"][0]["goal_observation_sha256"])
+        episode = report["results"][0]
+        self.assertEqual(episode["decision_flops"], 0)
+        self.assertEqual(episode["decision_flops_by_plan"], (0,))
+        self.assertEqual(len(episode["decision_seconds_by_plan"]), 1)
+        self.assertAlmostEqual(
+            episode["decision_seconds"],
+            episode["planning_seconds"] + episode["encoder_seconds"],
+        )
+        self.assertIn("mean_decision_ms", report["summary"])
+
+    def test_measured_ogbench_profile_counts_whole_agent_act(self) -> None:
+        report = evaluate_tdmpc2_ogbench(
+            FakeFlopAgent(),
+            "visual-cube-single-play-v0",
+            provenance={"source_revision": "test"},
+            episodes=1,
+            max_steps=1,
+            seed=5,
+            measure_flops=True,
+            env_factory=lambda *args, **kwargs: FakeOGBenchEnvironment(),
+            bootstrap_resamples=10,
+        )
+        episode = report["results"][0]
+        self.assertEqual(report["compute_profile_version"], "decision-cycle-v1")
+        self.assertTrue(report["compute_measurement"]["planner_flops_measured"])
+        self.assertTrue(report["compute_measurement"]["encoder_flops_measured"])
+        self.assertEqual(episode["planner_flops"], episode["predictor_flops"])
+        self.assertGreater(episode["planner_flops"], 0)
+        self.assertEqual(episode["planner_flops_by_plan"], (episode["planner_flops"],))
+        self.assertEqual(
+            episode["decision_flops"],
+            episode["planner_flops"] + episode["encoder_flops"],
+        )
+        self.assertEqual(episode["decision_flops_by_plan"], (episode["decision_flops"],))
+        self.assertEqual(
+            report["predictor_flops_semantics"],
+            "total_agent_act_flops_not_jump_predictor_flops",
+        )
 
     def test_ogbench_episode_rng_scope_covers_stochastic_dynamics(self) -> None:
         def evaluate(environment):
