@@ -5,7 +5,7 @@ import hashlib
 import json
 import math
 import time
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from contextlib import nullcontext
 from dataclasses import asdict, replace
 from pathlib import Path
@@ -20,6 +20,7 @@ from .baselines import (
     evaluate_tdmpc2_ogbench,
     import_tdmpc2_checkpoint,
     load_tdmpc2_agent,
+    load_tdmpc2_goal_positions,
     run_tdmpc2_sweep,
 )
 from .cache import load_cache_manifest
@@ -514,11 +515,33 @@ def run_eval_tdmpc2_ogbench(args: argparse.Namespace) -> dict[str, object]:
     return report
 
 
+def _load_tdmpc2_goal_positions(
+    path: str | Path | None, tasks: Sequence[str]
+) -> tuple[dict[str, Any] | None, dict[str, object] | None]:
+    if path is None:
+        return None, None
+    loaded_positions, identity = load_tdmpc2_goal_positions(path)
+    missing = [task for task in tasks if task not in loaded_positions]
+    if missing:
+        raise ValueError("missing goal positions for tasks: " + ", ".join(missing))
+    return {task: loaded_positions[task] for task in tasks}, identity
+
+
 def run_eval_tdmpc2_metaworld(args: argparse.Namespace) -> dict[str, object]:
     if len(args.tasks) != 1:
         raise ValueError("--tasks requires exactly one task for a single-task checkpoint")
     if args.episodes < 1 or args.max_steps < 1:
         raise ValueError("episodes and max-steps must be positive")
+    goal_positions, goal_identity = _load_tdmpc2_goal_positions(
+        getattr(args, "goal_artifact", None), args.tasks
+    )
+    goal_artifact_path = getattr(args, "goal_artifact", None)
+    if (
+        goal_artifact_path is not None
+        and args.output is not None
+        and Path(goal_artifact_path).resolve() == Path(args.output).resolve()
+    ):
+        raise ValueError("evaluation output must not overwrite the goal artifact")
     agent, runtime = _load_tdmpc2_runtime(args)
     try:
         report = evaluate_tdmpc2_metaworld(
@@ -531,12 +554,15 @@ def run_eval_tdmpc2_metaworld(args: argparse.Namespace) -> dict[str, object]:
             measure_flops=args.measure_flops,
             bootstrap_resamples=args.bootstrap_resamples,
             bootstrap_confidence=args.bootstrap_confidence,
+            goal_positions=goal_positions,
         )
     finally:
         _release_tdmpc2_runtime(agent)
     report["runtime"] = runtime
     report["baseline_source_url"] = "https://github.com/nicklashansen/tdmpc2"
     report["paired_sweep_supported"] = False
+    report["goal_artifact_format_version"] = 2 if goal_identity is not None else None
+    report["goal_artifact_identity"] = goal_identity
     _write_json_report(report, args.output)
     return report
 
@@ -1573,6 +1599,11 @@ def run_eval_metaworld(args: argparse.Namespace) -> dict[str, object]:
         raise ValueError("episodes, max-steps, and tasks must be nonempty")
     if not Path(args.goal_latents).is_file():
         raise ValueError("goal-latents must point to an existing file")
+    if (
+        args.output is not None
+        and Path(args.goal_latents).resolve() == Path(args.output).resolve()
+    ):
+        raise ValueError("evaluation output must not overwrite the goal artifact")
     wall_budget = _evaluation_wall_budget(args)
     set_seed(args.seed)
     model_config, model, device = _load_evaluation_model(args)
@@ -2342,6 +2373,13 @@ def main() -> None:
     eval_tdmpc2_metaworld.add_argument("--checkpoint", required=True)
     eval_tdmpc2_metaworld.add_argument("--upstream-root", required=True)
     eval_tdmpc2_metaworld.add_argument("--tasks", nargs="+", required=True)
+    eval_tdmpc2_metaworld.add_argument(
+        "--goal-artifact",
+        help=(
+            "shared format_version=2 Meta-World .pt goal artifact; cached "
+            "goal_positions are applied to the simulator before identity hashing"
+        ),
+    )
     eval_tdmpc2_metaworld.add_argument("--episodes", type=int, default=10)
     eval_tdmpc2_metaworld.add_argument("--max-steps", type=int, default=100)
     eval_tdmpc2_metaworld.add_argument("--seed", type=int, default=0)
@@ -2361,6 +2399,10 @@ def main() -> None:
     sweep_tdmpc2.add_argument("--env")
     sweep_tdmpc2.add_argument("--task-ids", type=int, nargs="+", default=[])
     sweep_tdmpc2.add_argument("--tasks", nargs="+", default=[])
+    sweep_tdmpc2.add_argument(
+        "--goal-artifact",
+        help="shared format_version=2 Meta-World goal artifact for paired resets",
+    )
     sweep_tdmpc2.add_argument(
         "--goal-conditioning", choices=("none", "concat"), default="concat"
     )
@@ -2698,8 +2740,10 @@ def main() -> None:
         "--goal-latents",
         required=True,
         help=(
-            "trusted .pt goal artifact with format_version=1, task-mapped latents "
-            "shaped [N, D] or [episodes, N, D], and matching raw observations"
+            "trusted .pt goal artifact with format_version=2, task-mapped latents "
+            "shaped [N, D] or [episodes, N, D], matching raw observations, "
+            "and goal_positions shaped [3] or [episodes, 3]; positions are applied "
+            "to the simulator before reset identity hashing and encoding"
         ),
     )
     eval_metaworld.add_argument("--reference-cache")

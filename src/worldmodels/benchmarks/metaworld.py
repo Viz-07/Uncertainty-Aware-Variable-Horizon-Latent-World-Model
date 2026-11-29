@@ -30,6 +30,7 @@ from .common import (
     build_transition_dataset_cache,
     encode_observations,
     iter_transition_dataset_trajectories,
+    numpy_rng_scope,
     rgb_batch_encoder,
     rgb_observation_encoder,
     state_observation_encoder,
@@ -417,6 +418,82 @@ def build_metaworld_raw_latent_cache(
     )
 
 
+def configure_metaworld_seeded_resets(env: Any) -> None:
+    wrapper = env
+    while wrapper is not None:
+        if getattr(wrapper, "sample_tasks_on_reset", False):
+            tasks = getattr(wrapper, "tasks", None)
+            if not isinstance(tasks, Sequence) or not tasks:
+                raise ValueError("Meta-World task selection has no available tasks")
+            wrapper.unwrapped.set_task(tasks[0])
+            wrapper.sample_tasks_on_reset = False
+        wrapper = getattr(wrapper, "env", None)
+    unwrapped = getattr(env, "unwrapped", env)
+    if hasattr(unwrapped, "_freeze_rand_vec"):
+        # V3 freezes a construction-time vector before Gymnasium applies reset seeds.
+        unwrapped._freeze_rand_vec = False
+
+
+def _metaworld_goal_position(env: Any) -> Tensor | None:
+    unwrapped = getattr(env, "unwrapped", env)
+    goal_position = getattr(unwrapped, "_get_pos_goal", None)
+    if not callable(goal_position):
+        return None
+    return torch.as_tensor(goal_position()).detach().cpu()
+
+
+def set_metaworld_goal_position(
+    env: Any, observation: Any, goal_position: Any
+) -> Any:
+    unwrapped = getattr(env, "unwrapped", env)
+    expected = torch.as_tensor(goal_position).detach().cpu()
+    current = _metaworld_goal_position(env)
+    if current is None:
+        raise ValueError("Meta-World simulator goal target is unavailable")
+    if expected.shape != current.shape:
+        raise ValueError("goal_position has an invalid shape")
+    if torch.allclose(
+        expected.to(torch.float64),
+        current.to(torch.float64),
+        rtol=0.0,
+        atol=1e-6,
+    ):
+        return observation
+    if not hasattr(unwrapped, "_target_pos"):
+        raise ValueError(
+            "goal_position does not match simulator goal target and cannot be set"
+        )
+    target = expected.numpy().astype(np.float64, copy=True)
+    unwrapped._target_pos = target
+    model = getattr(unwrapped, "model", None)
+    data = getattr(unwrapped, "data", None)
+    if model is not None and data is not None:
+        try:
+            model.site("goal").pos = target
+        except (KeyError, ValueError) as error:
+            raise ValueError("Meta-World simulator has no goal site") from error
+        if hasattr(unwrapped, "maxReachDist") and hasattr(unwrapped, "init_tcp"):
+            unwrapped.maxReachDist = np.linalg.norm(
+                np.asarray(unwrapped.init_tcp) - target
+            )
+        from mujoco import mj_forward
+
+        mj_forward(model, data)
+    get_observation = getattr(unwrapped, "_get_obs", None)
+    if not callable(get_observation):
+        raise TypeError("Meta-World simulator cannot refresh its goal observation")
+    observation = get_observation()
+    verified = _metaworld_goal_position(env)
+    if verified is None or not torch.allclose(
+        expected.to(torch.float64),
+        verified.to(torch.float64),
+        rtol=0.0,
+        atol=1e-6,
+    ):
+        raise ValueError("goal_position does not match simulator goal target")
+    return observation
+
+
 def metaworld_reset_identity(
     env: Any, observation: Any
 ) -> tuple[str, str | None]:
@@ -427,11 +504,9 @@ def metaworld_reset_identity(
         value = getattr(simulator_data, field, None)
         if value is not None:
             identity[field] = torch.as_tensor(value).detach().cpu()
-    goal_position = getattr(unwrapped, "_get_pos_goal", None)
+    goal_position = _metaworld_goal_position(env)
     goal_identity = (
-        value_fingerprint(torch.as_tensor(goal_position()).detach().cpu())
-        if callable(goal_position)
-        else None
+        value_fingerprint(goal_position) if goal_position is not None else None
     )
     return value_fingerprint(identity), goal_identity
 
@@ -450,24 +525,38 @@ def build_metaworld_goal_artifact(
     batch_encoder = rgb_batch_encoder(encoder)
     latents: dict[str, Tensor] = {}
     observations: dict[str, Tensor] = {}
+    goal_positions: dict[str, Tensor] = {}
     for task in task_names:
         frames = []
+        positions = []
         paths = sorted((root / task).glob("episode_*.npz"))
         if max_episodes_per_task is not None:
             paths = paths[:max_episodes_per_task]
         for path in paths:
             with np.load(path, allow_pickle=False) as payload:
                 if bool(payload["success"]):
+                    if "state_observations" not in payload:
+                        raise ValueError(
+                            f"Meta-World episode {path} lacks state observations"
+                        )
+                    state_observation = np.asarray(payload["state_observations"][-1])
+                    if state_observation.ndim != 1 or state_observation.shape[0] < 3:
+                        raise ValueError(
+                            f"Meta-World episode {path} has an invalid goal state"
+                        )
                     frames.append(payload["observations"][-1])
+                    positions.append(state_observation[-3:])
         if not frames:
             raise ValueError(f"no successful goal episodes for Meta-World task {task}")
         stacked = np.stack(frames)
         observations[task] = torch.from_numpy(stacked)
+        goal_positions[task] = torch.from_numpy(np.stack(positions))
         latents[task] = encode_observations(stacked, batch_encoder, batch_size)
     return {
-        "format_version": 1,
+        "format_version": 2,
         "latents": latents,
         "observations": observations,
+        "goal_positions": goal_positions,
     }
 
 
@@ -554,6 +643,7 @@ class MetaWorldLatentEnvironment(GymnasiumLatentEnvironment):
         encoder: Callable[[Any], Tensor],
         use_render: bool = True,
         stop_on_success: bool = True,
+        latent_dtype: torch.dtype | None = None,
     ) -> None:
         observation_encoder = (
             rgb_observation_encoder(encoder)
@@ -561,20 +651,25 @@ class MetaWorldLatentEnvironment(GymnasiumLatentEnvironment):
             else state_observation_encoder(encoder)
         )
         super().__init__(env, observation_encoder, stop_on_success=stop_on_success)
+        configure_metaworld_seeded_resets(env)
         self.use_render = use_render
+        self.latent_dtype = latent_dtype
         self.last_initial_observation_sha256: str | None = None
         self.last_goal_observation_sha256: str | None = None
         self.last_initial_environment_sha256: str | None = None
         self.last_goal_environment_sha256: str | None = None
+        self.last_goal_target_verified = False
         self.last_goal_provenance_verified = False
 
     def _encode(self, observation: Any) -> Tensor:
         if not self.use_render:
-            return super()._encode(observation)
-        frame = self.env.render()
-        if frame is None:
-            raise ValueError("Meta-World render() returned no image; use render_mode='rgb_array'")
-        return super()._encode(frame)
+            latent = super()._encode(observation)
+        else:
+            frame = self.env.render()
+            if frame is None:
+                raise ValueError("Meta-World render() returned no image; use render_mode='rgb_array'")
+            latent = super()._encode(np.asarray(frame).copy())
+        return latent if self.latent_dtype is None else latent.to(self.latent_dtype)
 
     def reset(
         self,
@@ -582,8 +677,15 @@ class MetaWorldLatentEnvironment(GymnasiumLatentEnvironment):
         goal_latent: Tensor | None = None,
         goal_observation: Any = None,
         goal_encoder: Callable[[Any], Tensor] | None = None,
+        goal_position: Any = None,
     ) -> tuple[Tensor, Tensor]:
         observation, _ = self.env.reset(seed=seed)
+        self.last_goal_target_verified = False
+        if goal_position is not None:
+            observation = set_metaworld_goal_position(
+                self.env, observation, goal_position
+            )
+            self.last_goal_target_verified = True
         (
             self.last_initial_environment_sha256,
             self.last_goal_environment_sha256,
@@ -598,6 +700,7 @@ class MetaWorldLatentEnvironment(GymnasiumLatentEnvironment):
         )
         self.last_goal_provenance_verified = False
         initial_latent = self._encode(observation)
+        latent_provenance_verified = False
         if goal_latent is None:
             if goal_observation is None or goal_encoder is None:
                 raise ValueError(
@@ -605,7 +708,7 @@ class MetaWorldLatentEnvironment(GymnasiumLatentEnvironment):
                     "goal_observation with goal_encoder"
                 )
             goal = goal_encoder(goal_observation)
-            self.last_goal_provenance_verified = True
+            latent_provenance_verified = True
         else:
             goal = torch.as_tensor(goal_latent)
             if goal_observation is not None and goal_encoder is not None:
@@ -616,7 +719,10 @@ class MetaWorldLatentEnvironment(GymnasiumLatentEnvironment):
                     raise ValueError(
                         "goal_latent does not exactly match goal_observation"
                     )
-                self.last_goal_provenance_verified = True
+                latent_provenance_verified = True
+        self.last_goal_provenance_verified = (
+            latent_provenance_verified and self.last_goal_target_verified
+        )
         if not isinstance(goal, Tensor) or goal.ndim != 2:
             raise ValueError("goal encoder must return a latent with shape [N, D]")
         if goal.shape != initial_latent.shape:
@@ -683,12 +789,15 @@ def evaluate_metaworld(
             weights_only=True,
         )
     goal_observations: Mapping[str, Any] | None = None
+    goal_positions: Mapping[str, Any] | None = None
+    goal_artifact_format_version: int | None = None
     if (
         isinstance(goal_source, Mapping)
-        and goal_source.get("format_version") == 1
+        and goal_source.get("format_version") in {1, 2}
         and isinstance(goal_source.get("latents"), Mapping)
         and isinstance(goal_source.get("observations"), Mapping)
     ):
+        goal_artifact_format_version = int(goal_source["format_version"])
         observations_source = goal_source["observations"]
         missing_observations = [task for task in tasks if task not in observations_source]
         if missing_observations:
@@ -700,6 +809,21 @@ def evaluate_metaworld(
             task: torch.as_tensor(observations_source[task]).detach().cpu()
             for task in tasks
         }
+        if goal_artifact_format_version == 2:
+            positions_source = goal_source.get("goal_positions")
+            if not isinstance(positions_source, Mapping):
+                raise ValueError(
+                    "version-2 Meta-World goal artifacts require goal_positions"
+                )
+            missing_positions = [task for task in tasks if task not in positions_source]
+            if missing_positions:
+                raise ValueError(
+                    "missing goal positions for tasks: " + ", ".join(missing_positions)
+                )
+            goal_positions = {
+                task: torch.as_tensor(positions_source[task]).detach().cpu()
+                for task in tasks
+            }
         goal_source = goal_source["latents"]
     if isinstance(goal_source, Mapping):
         missing = [task for task in tasks if task not in goal_source]
@@ -725,6 +849,11 @@ def evaluate_metaworld(
                     f"goal observations for {task} must have shape [H, W, C] "
                     "when the latent is unbatched"
                 )
+            if goal_positions is not None and goal_positions[task].shape != (3,):
+                raise ValueError(
+                    f"goal positions for {task} must have shape [3] "
+                    "when the latent is unbatched"
+                )
             continue
         if goal.ndim != 3 or tuple(goal.shape[1:]) != expected_shape:
             raise ValueError(
@@ -737,6 +866,13 @@ def evaluate_metaworld(
         ):
             raise ValueError(
                 f"goal observations for {task} must align with the latent episodes"
+            )
+        if goal_positions is not None and (
+            goal_positions[task].ndim != 2
+            or goal_positions[task].shape != (goal.shape[0], 3)
+        ):
+            raise ValueError(
+                f"goal positions for {task} must have shape [episodes, 3]"
             )
     if goal_observations is not None and goal_encoder is None:
         if not use_render:
@@ -796,6 +932,7 @@ def evaluate_metaworld(
                 encoder,
                 use_render=use_render,
                 stop_on_success=stop_on_success,
+                latent_dtype=next(model.parameters()).dtype,
             )
             if preset.name == "simulator_oracle":
                 oracle_planners[task] = ExactSimulatorCEMPlanner(
@@ -810,33 +947,41 @@ def evaluate_metaworld(
             task_goals = goals[task]
             goal_index = episode_index // len(tasks)
             goal_observation = None
+            goal_position = None
             if task_goals.ndim == 3:
                 if goal_index >= task_goals.shape[0]:
                     raise ValueError(f"not enough goal episodes for Meta-World task {task}")
                 goal_latent = task_goals[goal_index]
                 if goal_observations is not None:
                     goal_observation = goal_observations[task][goal_index]
+                if goal_positions is not None:
+                    goal_position = goal_positions[task][goal_index]
             else:
                 goal_latent = task_goals
                 if goal_observations is not None:
                     goal_observation = goal_observations[task]
-            initial_latent, goal_latent = latent_environment.reset(
-                seed=seed + episode_index,
-                goal_latent=goal_latent,
-                goal_observation=goal_observation,
-                goal_encoder=goal_encoder,
-            )
-            episode_planner = (
-                oracle_planners[task] if planner is None else planner
-            )
-            episode_result = evaluate_episode(
-                episode_planner,
-                initial_latent,
-                goal_latent,
-                latent_environment.step,
-                max_steps=max_steps,
-                generator=generator,
-            )
+                if goal_positions is not None:
+                    goal_position = goal_positions[task]
+            reset_seed = seed + episode_index
+            with numpy_rng_scope(reset_seed):
+                initial_latent, goal_latent = latent_environment.reset(
+                    seed=reset_seed,
+                    goal_latent=goal_latent,
+                    goal_observation=goal_observation,
+                    goal_position=goal_position,
+                    goal_encoder=goal_encoder,
+                )
+                episode_planner = (
+                    oracle_planners[task] if planner is None else planner
+                )
+                episode_result = evaluate_episode(
+                    episode_planner,
+                    initial_latent,
+                    goal_latent,
+                    latent_environment.step,
+                    max_steps=max_steps,
+                    generator=generator,
+                )
             episode_results.append(episode_result)
             episode_clusters.append(task)
             results.append(
@@ -844,7 +989,7 @@ def evaluate_metaworld(
                     "task": task,
                     "cluster_id": task,
                     "episode": episode_index,
-                    "reset_seed": seed + episode_index,
+                    "reset_seed": reset_seed,
                     "initial_latent_sha256": latent_fingerprint(initial_latent),
                     "goal_latent_sha256": latent_fingerprint(goal_latent),
                     "initial_observation_sha256": (
@@ -861,6 +1006,9 @@ def evaluate_metaworld(
                     ),
                     "goal_provenance_verified": (
                         latent_environment.last_goal_provenance_verified
+                    ),
+                    "goal_target_verified": (
+                        latent_environment.last_goal_target_verified
                     ),
                     **asdict(episode_result),
                 }
@@ -904,6 +1052,12 @@ def evaluate_metaworld(
             str(Path(goal_latents).resolve())
             if isinstance(goal_latents, (str, Path))
             else None
+        ),
+        "goal_artifact_format_version": goal_artifact_format_version,
+        "goal_target_protocol": (
+            "cached_goal_positions_applied_to_simulator"
+            if goal_positions is not None
+            else "native_random_reset_goal"
         ),
         "reference_cache": (
             str(Path(reference_cache).resolve()) if reference_cache is not None else None

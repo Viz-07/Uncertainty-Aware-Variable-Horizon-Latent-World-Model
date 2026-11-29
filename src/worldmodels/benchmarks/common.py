@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from itertools import islice
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import torch
 from torch import Tensor, nn
 
@@ -14,6 +16,17 @@ from ..evaluation import StepResult
 
 BatchEncoder = Callable[[Any], Tensor]
 SingleEncoder = Callable[[Any], Tensor]
+
+
+@contextmanager
+def numpy_rng_scope(seed: int | None) -> Iterator[None]:
+    numpy_state = np.random.get_state()
+    try:
+        if seed is not None:
+            np.random.seed(seed)
+        yield
+    finally:
+        np.random.set_state(numpy_state)
 
 
 def _encoder_device(encoder: BatchEncoder) -> torch.device | None:

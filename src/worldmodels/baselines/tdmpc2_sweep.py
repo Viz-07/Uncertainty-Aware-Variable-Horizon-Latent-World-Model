@@ -21,7 +21,11 @@ from .tdmpc2 import (
     load_tdmpc2_agent,
     load_tdmpc2_checkpoint,
 )
-from .tdmpc2_eval import evaluate_tdmpc2_metaworld, evaluate_tdmpc2_ogbench
+from .tdmpc2_eval import (
+    evaluate_tdmpc2_metaworld,
+    evaluate_tdmpc2_ogbench,
+    load_tdmpc2_goal_positions,
+)
 
 TDMPC2_SWEEP_FORMAT_VERSION = 2
 
@@ -482,6 +486,20 @@ def _validate_existing_report(
             raise ValueError(
                 "resumed TD-MPC2 runs must remain engineering-only evidence"
             )
+        if signature.get("goal_artifact") is not None:
+            if nested_report.get("goal_artifact_format_version") != 2:
+                raise ValueError(f"resumed run {key} lacks goal artifact provenance")
+            if nested_report.get("goal_artifact_identity") != signature["goal_artifact"]:
+                raise ValueError(f"resumed run {key} goal artifact identity mismatch")
+            if (
+                nested_report.get("goal_target_protocol")
+                != "cached_goal_positions_applied_to_simulator"
+                or any(
+                    row.get("goal_target_verified") is not True
+                    for row in nested_report["results"]
+                )
+            ):
+                raise ValueError(f"resumed run {key} lacks verified simulator goals")
         completed.add(key)
     return runs
 
@@ -515,9 +533,28 @@ def run_tdmpc2_sweep(args: Any) -> dict[str, object]:
     protected_paths = {Path(args.checkpoint_map).resolve()} | {
         Path(assignment.checkpoint).resolve() for assignment in assignments
     }
+    goal_positions = None
+    goal_artifact_identity = None
+    goal_artifact_path = getattr(args, "goal_artifact", None)
+    if goal_artifact_path is not None:
+        if benchmark != "metaworld":
+            raise ValueError("goal-artifact is supported only for Meta-World sweeps")
+        goal_positions, goal_artifact_identity = load_tdmpc2_goal_positions(
+            goal_artifact_path
+        )
+        missing = [
+            assignment.task
+            for assignment in assignments
+            if assignment.task not in goal_positions
+        ]
+        if missing:
+            raise ValueError(
+                "missing goal positions for tasks: " + ", ".join(sorted(set(missing)))
+            )
+        protected_paths.add(Path(goal_artifact_path).resolve())
     if output_path.resolve() in protected_paths:
         raise ValueError(
-            "sweep output must not overwrite its checkpoint map or checkpoints"
+            "sweep output must not overwrite its checkpoint map, checkpoints, or goal artifact"
         )
     signature = {
         "benchmark": benchmark,
@@ -538,6 +575,7 @@ def run_tdmpc2_sweep(args: Any) -> dict[str, object]:
         "goal_conditioning": (
             args.goal_conditioning if benchmark == "ogbench" else "none"
         ),
+        "goal_artifact": goal_artifact_identity,
         "stop_on_success": args.stop_on_success,
         "measure_flops": args.measure_flops,
         "bootstrap_resamples": args.bootstrap_resamples,
@@ -610,12 +648,21 @@ def run_tdmpc2_sweep(args: Any) -> dict[str, object]:
                     measure_flops=args.measure_flops,
                     bootstrap_resamples=args.bootstrap_resamples,
                     bootstrap_confidence=args.bootstrap_confidence,
+                    goal_positions=(
+                        {assignment.task: goal_positions[assignment.task]}
+                        if goal_positions is not None
+                        else None
+                    ),
                 )
         finally:
             del agent
             if torch.cuda.is_available():
                 torch.cuda.empty_cache()
         evaluation["runtime"] = runtime
+        evaluation["goal_artifact_format_version"] = (
+            2 if goal_artifact_identity is not None else None
+        )
+        evaluation["goal_artifact_identity"] = goal_artifact_identity
         total_steps = sum(int(row["steps"]) for row in evaluation["results"])
         total_flops = sum(int(row["predictor_flops"]) for row in evaluation["results"])
         runs.append(

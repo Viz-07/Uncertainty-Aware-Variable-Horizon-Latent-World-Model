@@ -254,6 +254,15 @@ class OGBenchEvaluationTests(unittest.TestCase):
         self.assertEqual(first[0], changed_goal[0])
         self.assertNotEqual(first[1], changed_goal[1])
 
+    def test_reset_identity_prefers_simulator_state_over_unrelated_info(self) -> None:
+        environment = TinyOGBenchEnvironment()
+        environment._data.qvel = np.zeros(2, dtype=np.float32)
+        first = ogbench_reset_identity(environment, {"success": False})
+        environment._data.qpos[0] += 1.0
+        changed = ogbench_reset_identity(environment, {"success": False})
+        self.assertNotEqual(first[0], changed[0])
+        self.assertEqual(first[1], changed[1])
+
     def test_navigation_identity_seeds_global_noise_and_restores_rng(self) -> None:
         np.random.seed(99)
         numpy_state = np.random.get_state()

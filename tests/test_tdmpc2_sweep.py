@@ -138,6 +138,73 @@ class TDMPC2SweepTests(unittest.TestCase):
     def tearDown(self) -> None:
         self.temporary.cleanup()
 
+    def test_metaworld_sweep_records_shared_goal_artifact_and_protects_it(self) -> None:
+        args = sweep_args(self.root, benchmark="metaworld")
+        args.seeds = [0]
+        args.episodes = 1
+        args.checkpoint_map = str(self.root / "metaworld-map.json")
+        args.goal_artifact = str(self.root / "goals.pt")
+        torch.save(
+            {
+                "format_version": 2,
+                "goal_positions": {"reach-v3": torch.tensor([[4.0, 5.0, 6.0]])},
+            },
+            args.goal_artifact,
+        )
+        Path(args.checkpoint_map).write_text(
+            json.dumps({"metaworld:reach-v3:seed-0": self.paths[(1, 0)].name}),
+            encoding="utf-8",
+        )
+        args.output = args.goal_artifact
+        with self.assertRaisesRegex(ValueError, "must not overwrite"):
+            run_tdmpc2_sweep(args)
+        args.output = str(self.root / "metaworld-sweep.json")
+
+        def evaluate(*positional, **kwargs):
+            episode = EpisodeResult(False, 1, 0.0, 0.01, 1, 0, 0.0)
+            self.assertTrue(
+                torch.equal(
+                    kwargs["goal_positions"]["reach-v3"],
+                    torch.tensor([[4.0, 5.0, 6.0]]),
+                )
+            )
+            return {
+                "baseline_id": "tdmpc2",
+                "summary": summarize_episodes([episode]),
+                "goal_target_protocol": "cached_goal_positions_applied_to_simulator",
+                "results": [
+                    {
+                        "task": "reach-v3",
+                        "episode": 0,
+                        "reset_seed": 0,
+                        "steps": 1,
+                        "predictor_flops": 0,
+                        "goal_target_verified": True,
+                        **asdict(episode),
+                    }
+                ],
+                "scientific_status": "engineering_evaluation_not_promoted",
+            }
+
+        with (
+            patch(
+                "worldmodels.baselines.tdmpc2_sweep.load_tdmpc2_agent",
+                return_value=(object(), {"checkpoint_provenance": {}}),
+            ),
+            patch(
+                "worldmodels.baselines.tdmpc2_sweep.evaluate_tdmpc2_metaworld",
+                side_effect=evaluate,
+            ),
+        ):
+            report = run_tdmpc2_sweep(args)
+        nested = report["runs"][0]["report"]
+        self.assertEqual(nested["goal_artifact_format_version"], 2)
+        self.assertEqual(
+            nested["goal_artifact_identity"], report["signature"]["goal_artifact"]
+        )
+        self.assertTrue(nested["results"][0]["goal_target_verified"])
+        self.assertFalse(report["paired_comparison_eligible"])
+
     def test_exact_task_seed_assignments_preserve_identity(self) -> None:
         assignments = resolve_tdmpc2_sweep_assignments(
             self.root / "map.json",

@@ -1,19 +1,24 @@
 from __future__ import annotations
 
+import hashlib
 import math
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import nullcontext
 from dataclasses import asdict
+from pathlib import Path
 from typing import Any
 
 import numpy as np
 import torch
 from torch import Tensor
 
-from ..benchmarks.metaworld import metaworld_reset_identity
+from ..benchmarks.common import numpy_rng_scope
+from ..benchmarks.metaworld import (
+    configure_metaworld_seeded_resets,
+    metaworld_reset_identity,
+)
 from ..benchmarks.ogbench import (
     OGBENCH_RESET_IDENTITY_PROTOCOL,
-    ogbench_numpy_rng_scope,
     ogbench_reset_identity,
     reset_ogbench_environment,
 )
@@ -95,6 +100,7 @@ class RawStateEnvironment:
         self.action_high = np.asarray(env.action_space.high, dtype=np.float32)
         self.last_initial_environment_sha256: str | None = None
         self.last_goal_environment_sha256: str | None = None
+        self.last_goal_target_verified = False
         if self.action_low.shape != (self.action_dim,) or self.action_high.shape != (
             self.action_dim,
         ):
@@ -138,7 +144,9 @@ class RawStateEnvironment:
         seed: int,
         options: Mapping[str, Any] | None = None,
         manage_numpy_rng: bool = True,
+        goal_position: Any = None,
     ) -> tuple[Tensor, Tensor | None]:
+        self.last_goal_target_verified = False
         if self.seed_numpy_reset:
             observation, info = reset_ogbench_environment(
                 self.env,
@@ -148,25 +156,31 @@ class RawStateEnvironment:
             )
         else:
             observation, info = self.env.reset(seed=seed, options=options)
+        if goal_position is not None:
+            from ..benchmarks.metaworld import set_metaworld_goal_position
+
+            observation = set_metaworld_goal_position(
+                self.env, observation, goal_position
+            )
+            self.last_goal_target_verified = True
         state = _state_tensor(_observation_state(observation))
         self._validate_state(state)
-        if self.seed_numpy_reset:
+        goal_position = getattr(
+            getattr(self.env, "unwrapped", self.env), "_get_pos_goal", None
+        )
+        if callable(goal_position):
+            (
+                self.last_initial_environment_sha256,
+                self.last_goal_environment_sha256,
+            ) = metaworld_reset_identity(self.env, observation)
+        elif self.seed_numpy_reset:
             (
                 self.last_initial_environment_sha256,
                 self.last_goal_environment_sha256,
             ) = ogbench_reset_identity(self.env, info)
         else:
-            goal_position = getattr(
-                getattr(self.env, "unwrapped", self.env), "_get_pos_goal", None
-            )
-            if callable(goal_position):
-                (
-                    self.last_initial_environment_sha256,
-                    self.last_goal_environment_sha256,
-                ) = metaworld_reset_identity(self.env, observation)
-            else:
-                self.last_initial_environment_sha256 = None
-                self.last_goal_environment_sha256 = None
+            self.last_initial_environment_sha256 = None
+            self.last_goal_environment_sha256 = None
         goal_value = _mapping_goal(observation, info)
         if self.goal_conditioning == "concat":
             if goal_value is None:
@@ -222,6 +236,36 @@ class RawStateEnvironment:
         self.env.close()
 
 
+def load_tdmpc2_goal_positions(
+    path: str | Path,
+) -> tuple[dict[str, Tensor], dict[str, object]]:
+    artifact_path = Path(path)
+    artifact = torch.load(artifact_path, map_location="cpu", weights_only=True)
+    if not isinstance(artifact, dict) or artifact.get("format_version") != 2:
+        raise ValueError("TD-MPC2 Meta-World goal artifact must have format_version=2")
+    positions = artifact.get("goal_positions")
+    if not isinstance(positions, Mapping):
+        raise TypeError("version-2 goal artifact requires goal_positions")
+    stat = artifact_path.stat()
+    digest = hashlib.sha256()
+    with artifact_path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(8 * 1024 * 1024), b""):
+            digest.update(chunk)
+    return (
+        {
+            str(task): torch.as_tensor(value).detach().cpu()
+            for task, value in positions.items()
+        },
+        {
+            "kind": "file",
+            "path": str(artifact_path.resolve()),
+            "size": stat.st_size,
+            "mtime_ns": stat.st_mtime_ns,
+            "sha256": digest.hexdigest(),
+        },
+    )
+
+
 def _planner_config(agent: Any, adapter: TDMPC2AdapterConfig) -> dict[str, Any]:
     cfg = agent.cfg
     return {
@@ -263,8 +307,8 @@ def _baseline_report_fields(
         "plan_score_available": False,
         "paired_comparison_eligible": False,
         "paired_comparison_blocker": (
-            "cross-representation reset/goal audit and unified compute profile are "
-            "required before paired scientific comparison"
+            "unified end-to-end compute profile and matched-budget verification "
+            "are required before paired scientific comparison"
         ),
         "baseline_config": _planner_config(agent, adapter),
         "checkpoint_provenance": dict(provenance),
@@ -283,6 +327,7 @@ def _evaluate_raw_episodes(
     seed: int,
     bootstrap_resamples: int,
     bootstrap_confidence: float,
+    goal_positions: Mapping[str, Any] | None = None,
 ) -> tuple[list[dict[str, Any]], list[Any], list[str], dict[str, Any], dict[str, Any]]:
     if episodes < 1 or max_steps < 1:
         raise ValueError("episodes and max-steps must be positive")
@@ -302,14 +347,32 @@ def _evaluate_raw_episodes(
     results: list[dict[str, Any]] = []
     episode_results = []
     clusters: list[str] = []
-    for local_index, episode_index in enumerate(indices):
+    for episode_index in indices:
         task_key, task_label, options = episode_specs[
-            local_index % len(episode_specs)
+            episode_index % len(episode_specs)
         ]
         planner.reset(seed_offset=episode_index)
         reset_seed = seed + episode_index
+        goal_position = None
+        if goal_positions is not None:
+            if task_key not in goal_positions:
+                raise ValueError(f"missing TD-MPC2 goal positions for task {task_key}")
+            task_positions = torch.as_tensor(goal_positions[task_key])
+            if tuple(task_positions.shape) == (3,):
+                goal_position = task_positions
+            elif (
+                task_positions.ndim == 2
+                and tuple(task_positions.shape[1:]) == (3,)
+                and episode_index // len(episode_specs) < task_positions.shape[0]
+            ):
+                goal_position = task_positions[episode_index // len(episode_specs)]
+            else:
+                raise ValueError(
+                    f"TD-MPC2 goal positions for {task_key} must have shape [3] "
+                    f"or [episodes, 3] covering episode {episode_index}"
+                )
         rng_scope = (
-            ogbench_numpy_rng_scope(reset_seed)
+            numpy_rng_scope(reset_seed)
             if environment.seed_numpy_reset
             else nullcontext()
         )
@@ -318,6 +381,7 @@ def _evaluate_raw_episodes(
                 seed=reset_seed,
                 options=options,
                 manage_numpy_rng=False,
+                goal_position=goal_position,
             )
             episode_result = evaluate_episode(
                 planner,
@@ -343,6 +407,7 @@ def _evaluate_raw_episodes(
                     environment.last_initial_environment_sha256
                 ),
                 "goal_environment_sha256": environment.last_goal_environment_sha256,
+                "goal_target_verified": environment.last_goal_target_verified,
                 **asdict(episode_result),
             }
         )
@@ -450,6 +515,7 @@ def evaluate_tdmpc2_metaworld(
     bootstrap_resamples: int = 1000,
     bootstrap_confidence: float = 0.95,
     env_factory: Callable[..., Any] | None = None,
+    goal_positions: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     tasks = tuple(task_names)
     if len(tasks) != 1 or not tasks[0]:
@@ -463,12 +529,14 @@ def evaluate_tdmpc2_metaworld(
     )
     planner = TDMPC2Planner(agent, adapter)
     env = (env_factory or _make_metaworld_env)(tasks[0])
+    configure_metaworld_seeded_resets(env)
     environment = RawStateEnvironment(
         env,
         expected_model_input_size=_expected_model_input_size(agent),
         goal_conditioning="none",
         stop_on_success=stop_on_success,
         action_repeat=2,
+        seed_numpy_reset=True,
     )
     specs = [(tasks[0], tasks[0], None)]
     try:
@@ -482,6 +550,7 @@ def evaluate_tdmpc2_metaworld(
             seed=seed,
             bootstrap_resamples=bootstrap_resamples,
             bootstrap_confidence=bootstrap_confidence,
+            goal_positions=goal_positions,
         )
     finally:
         environment.close()
@@ -504,6 +573,11 @@ def evaluate_tdmpc2_metaworld(
             "stop_on_success": stop_on_success,
             "environment_steps_per_action": environment.action_repeat,
             "reset_protocol": "gymnasium_mt1_v3_goal_observable_state_vector",
+            "goal_target_protocol": (
+                "cached_goal_positions_applied_to_simulator"
+                if goal_positions is not None
+                else "native_random_reset_goal"
+            ),
             "reset_identity_protocol": (
                 "metaworld_v3_privileged_simulator_goal_and_goal_observation_provenance"
             ),

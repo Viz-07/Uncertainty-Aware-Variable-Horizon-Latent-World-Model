@@ -9,7 +9,11 @@ from .tdmpc2 import (
     load_tdmpc2_agent,
     load_tdmpc2_checkpoint,
 )
-from .tdmpc2_eval import evaluate_tdmpc2_metaworld, evaluate_tdmpc2_ogbench
+from .tdmpc2_eval import (
+    evaluate_tdmpc2_metaworld,
+    evaluate_tdmpc2_ogbench,
+    load_tdmpc2_goal_positions,
+)
 from .tdmpc2_sweep import (
     resolve_tdmpc2_sweep_assignments,
     run_tdmpc2_sweep,
@@ -28,6 +32,7 @@ __all__ = [
     "list_baselines",
     "load_tdmpc2_agent",
     "load_tdmpc2_checkpoint",
+    "load_tdmpc2_goal_positions",
     "resolve_tdmpc2_sweep_assignments",
     "run_tdmpc2_sweep",
     "summarize_tdmpc2_sweep_runs",

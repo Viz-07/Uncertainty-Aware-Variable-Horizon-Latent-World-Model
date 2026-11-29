@@ -420,6 +420,8 @@ class ComputeMatchingTests(unittest.TestCase):
         initial: str = "d" * 64,
         goal: str | None = "e" * 64,
         provenance: bool = True,
+        target_verified: bool = True,
+        artifact_version: int = 2,
     ) -> dict:
         report = {
             "benchmark": "metaworld",
@@ -430,6 +432,7 @@ class ComputeMatchingTests(unittest.TestCase):
                 "metaworld_v3_privileged_simulator_goal_and_goal_observation_provenance"
             ),
             "environment_version_match": "verified",
+            "goal_target_protocol": "cached_goal_positions_applied_to_simulator",
             "results": [
                 {
                     "task": "reach-v3",
@@ -440,9 +443,12 @@ class ComputeMatchingTests(unittest.TestCase):
                     "goal_environment_sha256": goal,
                     "goal_observation_sha256": goal,
                     "goal_provenance_verified": provenance,
+                    "goal_target_verified": target_verified,
                 }
             ],
         }
+        if not baseline:
+            report["goal_artifact_format_version"] = artifact_version
         if baseline:
             report["baseline_id"] = "tdmpc2"
         return report
@@ -454,6 +460,47 @@ class ComputeMatchingTests(unittest.TestCase):
         self.assertFalse(report["passed"])
         self.assertTrue(
             any("raw goal provenance" in error for error in report["errors"])
+        )
+
+    def test_cross_representation_metaworld_requires_goal_target_binding(self) -> None:
+        learned = self.make_metaworld_comparison_report(target_verified=False)
+        baseline = self.make_metaworld_comparison_report(baseline=True)
+        report = audit_cross_representation_reports(learned, baseline)
+        self.assertFalse(report["passed"])
+        self.assertTrue(
+            any("simulator target binding" in error for error in report["errors"])
+        )
+
+    def test_cross_representation_metaworld_requires_baseline_target_binding(
+        self,
+    ) -> None:
+        learned = self.make_metaworld_comparison_report()
+        baseline = self.make_metaworld_comparison_report(
+            baseline=True, target_verified=False
+        )
+        report = audit_cross_representation_reports(learned, baseline)
+        self.assertFalse(report["passed"])
+        self.assertTrue(
+            any("baseline goal lacks simulator target binding" in error for error in report["errors"])
+        )
+
+    def test_cross_representation_metaworld_requires_version_two_goal_artifact(
+        self,
+    ) -> None:
+        learned = self.make_metaworld_comparison_report(artifact_version=1)
+        baseline = self.make_metaworld_comparison_report(baseline=True)
+        report = audit_cross_representation_reports(learned, baseline)
+        self.assertFalse(report["passed"])
+        self.assertTrue(
+            any("format version 2" in error for error in report["errors"])
+        )
+
+    def test_cross_representation_rejects_tdmpc2_on_both_sides(self) -> None:
+        baseline = self.make_metaworld_comparison_report(baseline=True)
+        report = audit_cross_representation_reports(baseline, baseline)
+        self.assertFalse(report["passed"])
+        self.assertTrue(
+            any("must not identify itself as TD-MPC2" in error for error in report["errors"])
         )
 
     def test_cross_representation_metaworld_accepts_only_verified_full_identity(

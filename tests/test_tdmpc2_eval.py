@@ -113,13 +113,17 @@ class FakeMetaWorldEnvironment:
         self.reset_calls = []
         self.step_calls = 0
         self.closed = False
+        self._target_pos = np.array([1.0, 2.0, 3.0], dtype=np.float32)
 
     def reset(self, *, seed, options):
         self.reset_calls.append((seed, options))
         return np.arange(4, dtype=np.float32), {}
 
     def _get_pos_goal(self):
-        return np.array([1.0, 2.0, 3.0], dtype=np.float32)
+        return self._target_pos
+
+    def _get_obs(self):
+        return np.arange(4, dtype=np.float32)
 
     def step(self, action):
         self.step_calls += 1
@@ -258,13 +262,18 @@ class TDMPC2EvaluationTests(unittest.TestCase):
             provenance={},
             episodes=2,
             episode_indices=(1, 3),
+            task_ids=(1, 2),
             max_steps=1,
             seed=5,
             env_factory=lambda *args, **kwargs: env,
             bootstrap_resamples=10,
         )
         self.assertEqual([call[0] for call in env.reset_calls], [6, 8])
+        self.assertEqual(
+            [call[1]["task_id"] for call in env.reset_calls], [2, 2]
+        )
         self.assertEqual([row["episode"] for row in report["results"]], [1, 3])
+        self.assertEqual([row["task_id"] for row in report["results"]], [2, 2])
         self.assertEqual([row["reset_seed"] for row in report["results"]], [6, 8])
         with self.assertRaisesRegex(ValueError, "cannot contain duplicates"):
             evaluate_tdmpc2_ogbench(
@@ -317,6 +326,27 @@ class TDMPC2EvaluationTests(unittest.TestCase):
         self.assertEqual(env.step_calls, 2)
         self.assertEqual(report["environment_steps_per_action"], 2)
         self.assertEqual(report["results"][0]["total_reward"], 2.0)
+
+    def test_metaworld_applies_shared_cached_goal_positions(self) -> None:
+        agent = FakeAgent(input_size=4)
+        env = FakeMetaWorldEnvironment()
+        report = evaluate_tdmpc2_metaworld(
+            agent,
+            ["reach-v3"],
+            provenance={"source_revision": "test"},
+            episodes=1,
+            max_steps=1,
+            seed=7,
+            env_factory=lambda *args, **kwargs: env,
+            bootstrap_resamples=10,
+            goal_positions={"reach-v3": torch.tensor([[4.0, 5.0, 6.0]])},
+        )
+        np.testing.assert_array_equal(env._get_pos_goal(), [4.0, 5.0, 6.0])
+        self.assertTrue(report["results"][0]["goal_target_verified"])
+        self.assertEqual(
+            report["goal_target_protocol"],
+            "cached_goal_positions_applied_to_simulator",
+        )
 
     def test_single_task_metaworld_and_state_dimensions_are_enforced(self) -> None:
         with self.assertRaisesRegex(ValueError, "exactly one"):
@@ -384,6 +414,69 @@ class TDMPC2EvaluationTests(unittest.TestCase):
             self.assertEqual(
                 written,
                 {key: value for key, value in report.items() if key != "output"},
+            )
+
+    def test_metaworld_cli_loads_shared_goal_artifact_before_agent_loading(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            checkpoint = root / "baseline.pt"
+            checkpoint.write_bytes(b"test")
+            goals = root / "goals.pt"
+            torch.save(
+                {
+                    "format_version": 2,
+                    "goal_positions": {"reach-v3": torch.tensor([[4.0, 5.0, 6.0]])},
+                },
+                goals,
+            )
+            output = root / "report.json"
+            args = Namespace(
+                checkpoint=str(checkpoint),
+                upstream_root=str(root),
+                tasks=["reach-v3"],
+                goal_artifact=str(goals),
+                episodes=1,
+                max_steps=1,
+                seed=0,
+                measure_flops=False,
+                bootstrap_resamples=10,
+                bootstrap_confidence=0.95,
+                output=str(output),
+            )
+            baseline_report = {
+                "baseline_id": "tdmpc2",
+                "scientific_status": "engineering_evaluation_not_promoted",
+            }
+            args.output = str(goals)
+            with patch("worldmodels.__main__.load_tdmpc2_agent") as load:
+                with self.assertRaisesRegex(ValueError, "must not overwrite"):
+                    run_eval_tdmpc2_metaworld(args)
+                load.assert_not_called()
+            args.output = str(output)
+            with (
+                patch(
+                    "worldmodels.__main__.load_tdmpc2_agent",
+                    return_value=(
+                        object(),
+                        {"checkpoint_provenance": {"source_revision": "test"}},
+                    ),
+                ),
+                patch(
+                    "worldmodels.__main__.evaluate_tdmpc2_metaworld",
+                    return_value=baseline_report,
+                ) as evaluate,
+            ):
+                report = run_eval_tdmpc2_metaworld(args)
+            torch.testing.assert_close(
+                evaluate.call_args.kwargs["goal_positions"]["reach-v3"],
+                torch.tensor([[4.0, 5.0, 6.0]]),
+            )
+            self.assertEqual(report["goal_artifact_format_version"], 2)
+            self.assertEqual(report["goal_artifact_identity"]["path"], str(goals))
+            self.assertFalse(report["paired_sweep_supported"])
+            self.assertEqual(
+                json.loads(output.read_text(encoding="utf-8"))["goal_artifact_format_version"],
+                2,
             )
 
     def test_metaworld_cli_rejects_multitask_before_loading_cuda_agent(self) -> None:

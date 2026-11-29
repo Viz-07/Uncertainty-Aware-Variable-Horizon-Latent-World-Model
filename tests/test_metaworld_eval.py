@@ -13,6 +13,7 @@ from torch import nn
 from worldmodels.__main__ import run_eval_metaworld
 from worldmodels.benchmarks.metaworld import (
     MetaWorldLatentEnvironment,
+    configure_metaworld_seeded_resets,
     evaluate_metaworld,
     metaworld_reset_identity,
 )
@@ -38,13 +39,17 @@ class TinyMetaWorldEnvironment:
             high=np.array([1.0, 1.0], dtype=np.float32),
         )
         self.data = SimpleNamespace(qpos=np.zeros(2, dtype=np.float32))
+        self._target_pos = np.array([1.0, 2.0, 3.0], dtype=np.float32)
 
     def reset(self, *, seed: int) -> tuple[torch.Tensor, dict]:
         self.seeds.append(seed)
         return torch.zeros(5), {}
 
     def _get_pos_goal(self) -> np.ndarray:
-        return np.array([1.0, 2.0, 3.0], dtype=np.float32)
+        return self._target_pos
+
+    def _get_obs(self) -> torch.Tensor:
+        return torch.zeros(5)
 
     def step(self, action) -> tuple[torch.Tensor, float, bool, bool, dict]:
         self.data.qpos = self.data.qpos + np.asarray(action, dtype=np.float32)
@@ -52,6 +57,13 @@ class TinyMetaWorldEnvironment:
 
     def close(self) -> None:
         self.closed = True
+
+
+class NumpyNoiseMetaWorldEnvironment(TinyMetaWorldEnvironment):
+    def reset(self, *, seed: int) -> tuple[torch.Tensor, dict]:
+        _observation, info = super().reset(seed=seed)
+        self.data.qpos = np.random.random(2).astype(np.float32)
+        return torch.full((5,), float(self.data.qpos[0])), info
 
 
 def tiny_config() -> ModelConfig:
@@ -72,6 +84,24 @@ def encode_goal_observation(observation: torch.Tensor) -> torch.Tensor:
 
 
 class MetaWorldEvaluationTests(unittest.TestCase):
+    def test_reset_configuration_initializes_task_and_unfreezes_reset_sampling(self) -> None:
+        unwrapped = TinyMetaWorldEnvironment()
+        unwrapped.selected_tasks = []
+        unwrapped.set_task = unwrapped.selected_tasks.append
+        unwrapped._freeze_rand_vec = True
+        wrapper = SimpleNamespace(
+            env=unwrapped,
+            unwrapped=unwrapped,
+            tasks=["door-open-v3", "reach-v3"],
+            sample_tasks_on_reset=True,
+        )
+        environment = SimpleNamespace(env=wrapper, unwrapped=unwrapped)
+        configure_metaworld_seeded_resets(environment)
+        configure_metaworld_seeded_resets(environment)
+        self.assertEqual(unwrapped.selected_tasks, ["door-open-v3"])
+        self.assertFalse(wrapper.sample_tasks_on_reset)
+        self.assertFalse(unwrapped._freeze_rand_vec)
+
     def test_seeded_task_cycle_loads_goal_file_and_closes_environments(self) -> None:
         model = JumpPredictor(tiny_config())
         environments = {
@@ -137,10 +167,51 @@ class MetaWorldEvaluationTests(unittest.TestCase):
         self.assertTrue(
             all(item["goal_provenance_verified"] is False for item in report["results"])
         )
+        self.assertTrue(
+            all(item["goal_target_verified"] is False for item in report["results"])
+        )
         self.assertTrue(report["stop_threshold_is_infinite"])
         self.assertEqual(report["planner_config"]["time_budget_seconds"], 0.1)
         self.assertEqual(report["wall_budget_per_plan"], 0.1)
         self.assertIsNone(report["planner_config"]["stop_threshold"])
+
+    def test_episode_numpy_rng_is_seeded_and_restored(self) -> None:
+        def evaluate() -> dict:
+            return evaluate_metaworld(
+                JumpPredictor(tiny_config()),
+                TinyLatentEncoder(),
+                ["reach-v3"],
+                {"reach-v3": torch.zeros(2, 4)},
+                preset_name="one_step_mpc_5",
+                planner_overrides={
+                    "candidates": 4,
+                    "iterations": 1,
+                    "elites": 2,
+                    "execute_steps": 1,
+                    "min_trusted_steps": 0,
+                    "uncertainty_penalty": 0.0,
+                },
+                episodes=1,
+                max_steps=1,
+                seed=7,
+                use_render=False,
+                env_factory=lambda task: NumpyNoiseMetaWorldEnvironment(),
+                bootstrap_resamples=16,
+            )
+
+        np.random.seed(123)
+        before = np.random.get_state()
+        first = evaluate()
+        after = np.random.get_state()
+        self.assertEqual(before[0], after[0])
+        np.testing.assert_array_equal(before[1], after[1])
+        self.assertEqual(before[2:], after[2:])
+        np.random.seed(456)
+        second = evaluate()
+        self.assertEqual(
+            first["results"][0]["initial_environment_sha256"],
+            second["results"][0]["initial_environment_sha256"],
+        )
 
     def test_simulator_oracle_uses_each_task_environment(self) -> None:
         environments = {
@@ -210,9 +281,15 @@ class MetaWorldEvaluationTests(unittest.TestCase):
             [encode_goal_observation(observation) for observation in observations]
         )
         artifact = {
-            "format_version": 1,
+            "format_version": 2,
             "latents": {"reach-v3": latents},
             "observations": {"reach-v3": observations},
+            "goal_positions": {
+                "reach-v3": torch.tensor(
+                    [[1.0, 2.0, 3.0], [1.0, 2.0, 3.0]],
+                    dtype=torch.float32,
+                )
+            },
         }
         report = evaluate_metaworld(
             JumpPredictor(tiny_config()),
@@ -236,8 +313,12 @@ class MetaWorldEvaluationTests(unittest.TestCase):
             environment_version_match="verified",
         )
         self.assertEqual(report["environment_version_match"], "verified")
+        self.assertEqual(report["goal_artifact_format_version"], 2)
         self.assertTrue(
             all(item["goal_provenance_verified"] for item in report["results"])
+        )
+        self.assertTrue(
+            all(item["goal_target_verified"] for item in report["results"])
         )
         self.assertTrue(
             all(item["goal_observation_sha256"] for item in report["results"])
@@ -264,6 +345,33 @@ class MetaWorldEvaluationTests(unittest.TestCase):
                 use_render=False,
                 env_factory=lambda task: TinyMetaWorldEnvironment(),
             )
+
+    def test_goal_artifact_applies_cached_target_to_simulator(self) -> None:
+        observation = torch.zeros(8, 8, 3, dtype=torch.uint8)
+        artifact = {
+            "format_version": 2,
+            "latents": {
+                "reach-v3": encode_goal_observation(observation).unsqueeze(0)
+            },
+            "observations": {"reach-v3": observation.unsqueeze(0)},
+            "goal_positions": {"reach-v3": torch.tensor([[4.0, 5.0, 6.0]])},
+        }
+        environment = TinyMetaWorldEnvironment()
+        report = evaluate_metaworld(
+            JumpPredictor(tiny_config()),
+            TinyLatentEncoder(),
+            ["reach-v3"],
+            artifact,
+            goal_encoder=encode_goal_observation,
+            preset_name="one_step_mpc_5",
+            episodes=1,
+            max_steps=1,
+            use_render=False,
+            env_factory=lambda task: environment,
+        )
+        np.testing.assert_array_equal(environment._get_pos_goal(), [4.0, 5.0, 6.0])
+        self.assertTrue(report["results"][0]["goal_target_verified"])
+        self.assertTrue(report["results"][0]["goal_provenance_verified"])
 
     def test_manifold_preset_requires_reference_cache(self) -> None:
         with self.assertRaisesRegex(ValueError, "requires a reference cache"):
@@ -378,9 +486,11 @@ class MetaWorldEvaluationTests(unittest.TestCase):
             seed=1,
             goal_latent=goal_latent,
             goal_observation=goal_observation,
+            goal_position=torch.tensor([1.0, 2.0, 3.0]),
             goal_encoder=encode_goal_observation,
         )
         self.assertTrue(adapter.last_goal_provenance_verified)
+        self.assertTrue(adapter.last_goal_target_verified)
         self.assertTrue(torch.equal(goal, goal_latent.to(initial)))
         adapter.close()
 

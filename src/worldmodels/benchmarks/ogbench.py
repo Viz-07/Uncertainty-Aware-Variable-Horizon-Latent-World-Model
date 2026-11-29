@@ -6,7 +6,6 @@ import shutil
 import urllib.request
 import zipfile
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from contextlib import contextmanager
 from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Any
@@ -35,6 +34,7 @@ from .common import (
     GymnasiumLatentEnvironment,
     build_transition_dataset_cache,
     iter_transition_dataset_trajectories,
+    numpy_rng_scope,
     rgb_batch_encoder,
     rgb_observation_encoder,
 )
@@ -45,19 +45,6 @@ OGBENCH_RESET_IDENTITY_PROTOCOL = (
 )
 
 
-@contextmanager
-def ogbench_numpy_rng_scope(seed: int | None) -> Iterator[None]:
-    import numpy as np
-
-    numpy_state = np.random.get_state()
-    try:
-        if seed is not None:
-            np.random.seed(seed)
-        yield
-    finally:
-        np.random.set_state(numpy_state)
-
-
 def reset_ogbench_environment(
     env: Any,
     *,
@@ -66,7 +53,7 @@ def reset_ogbench_environment(
     manage_numpy_rng: bool = True,
 ) -> tuple[Any, Mapping[str, Any]]:
     if manage_numpy_rng:
-        with ogbench_numpy_rng_scope(seed):
+        with numpy_rng_scope(seed):
             return env.reset(seed=seed, options=options)
     return env.reset(seed=seed, options=options)
 
@@ -129,18 +116,17 @@ def ogbench_reset_identity(
         for key, value in info.items()
         if key not in {"goal", "goal_rendered", "control"}
     }
-    initial_identity = (
-        mapping_fingerprint(environment_info) if environment_info else None
-    )
-    if initial_identity is None:
-        data = getattr(base, "_data", None)
-        if data is None:
-            data = getattr(base, "data", None)
-        if data is not None:
-            qpos = getattr(data, "qpos", None)
-            qvel = getattr(data, "qvel", None)
-            if qpos is not None and qvel is not None:
-                initial_identity = mapping_fingerprint({"qpos": qpos, "qvel": qvel})
+    data = getattr(base, "_data", None)
+    if data is None:
+        data = getattr(base, "data", None)
+    qpos = getattr(data, "qpos", None) if data is not None else None
+    qvel = getattr(data, "qvel", None) if data is not None else None
+    if qpos is not None and qvel is not None:
+        initial_identity = mapping_fingerprint({"qpos": qpos, "qvel": qvel})
+    elif environment_info:
+        initial_identity = mapping_fingerprint(environment_info)
+    else:
+        initial_identity = None
     goal_state = _privileged_goal_state(env, info)
     goal_identity = value_fingerprint(goal_state) if goal_state is not None else None
     return initial_identity, goal_identity
@@ -613,7 +599,7 @@ def evaluate_ogbench(
     try:
         for episode_index in episode_indices:
             task_id = task_ids[episode_index % len(task_ids)]
-            with ogbench_numpy_rng_scope(seed + episode_index):
+            with numpy_rng_scope(seed + episode_index):
                 initial_latent, goal_latent = latent_environment.reset(
                     seed=seed + episode_index,
                     task_id=task_id,

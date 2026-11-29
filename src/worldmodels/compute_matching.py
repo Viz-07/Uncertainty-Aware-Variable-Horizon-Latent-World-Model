@@ -530,6 +530,8 @@ def audit_cross_representation_reports(
     errors: list[str] = []
     if baseline.get("baseline_id") != "tdmpc2":
         errors.append("baseline report is not TD-MPC2")
+    if learned.get("baseline_id") is not None or learned_report.get("baseline_id") is not None:
+        errors.append("learned report must not identify itself as TD-MPC2")
     benchmark = baseline.get("benchmark", baseline_report.get("benchmark"))
     if benchmark not in {"ogbench", "metaworld"}:
         errors.append("baseline benchmark must be ogbench or metaworld")
@@ -627,6 +629,10 @@ def audit_cross_representation_reports(
             errors.append(
                 "learned Meta-World reset identity protocol is missing or invalid"
             )
+        if learned.get("goal_artifact_format_version") != 2:
+            errors.append(
+                "learned Meta-World goal artifact must be format version 2"
+            )
         if baseline.get("reset_identity_protocol") != protocol:
             errors.append(
                 "baseline Meta-World reset identity protocol is missing or invalid"
@@ -636,6 +642,12 @@ def audit_cross_representation_reports(
                 errors.append(
                     f"{label} Meta-World checkpoint/evaluation environment versions "
                     "are unverified"
+                )
+            if report.get("goal_target_protocol") != (
+                "cached_goal_positions_applied_to_simulator"
+            ):
+                errors.append(
+                    f"{label} Meta-World report does not apply cached goal targets"
                 )
         identity_fields = (
             "initial_environment_sha256",
@@ -673,6 +685,14 @@ def audit_cross_representation_reports(
             if learned_row.get("goal_provenance_verified") is not True:
                 errors.append(
                     f"episode {key[1]} learned goal latent lacks raw goal provenance"
+                )
+            if learned_row.get("goal_target_verified") is not True:
+                errors.append(
+                    f"episode {key[1]} learned goal latent lacks simulator target binding"
+                )
+            if baseline_row.get("goal_target_verified") is not True:
+                errors.append(
+                    f"episode {key[1]} baseline goal lacks simulator target binding"
                 )
             learned_goal_observation = learned_row.get("goal_observation_sha256")
             if not _is_sha256(learned_goal_observation):
