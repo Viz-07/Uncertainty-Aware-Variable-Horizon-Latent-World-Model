@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import json
 import math
+import sys
 import time
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, replace
@@ -2414,6 +2415,28 @@ def run_sweep(args: argparse.Namespace) -> dict[str, object]:
     return report
 
 
+def run_release_report(args: argparse.Namespace) -> dict[str, object]:
+    from .release import compile_release
+
+    return compile_release(
+        args.manifest,
+        args.output_dir,
+        generator_argv=list(sys.argv),
+    )
+
+
+def run_verify_release(args: argparse.Namespace) -> dict[str, object]:
+    from .release import verify_release
+
+    result = verify_release(args.release_dir)
+    if not result["passed"]:
+        raise ValueError(
+            "release integrity verification failed: "
+            + "; ".join(result["errors"])
+        )
+    return result
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(prog="worldmodels")
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -2425,6 +2448,21 @@ def main() -> None:
     smoke.add_argument("--device", default="cpu")
     smoke.add_argument("--output")
     smoke.set_defaults(handler=run_smoke)
+
+    release = subparsers.add_parser(
+        "release-report",
+        help="compile validated JSON evidence into deterministic release artifacts",
+    )
+    release.add_argument("--manifest", required=True)
+    release.add_argument("--output-dir", required=True)
+    release.set_defaults(handler=run_release_report)
+
+    verify = subparsers.add_parser(
+        "verify-release",
+        help="verify release file inventory and SHA-256 integrity",
+    )
+    verify.add_argument("--release-dir", required=True)
+    verify.set_defaults(handler=run_verify_release)
 
     import_tdmpc2 = subparsers.add_parser(
         "import-tdmpc2-checkpoint",

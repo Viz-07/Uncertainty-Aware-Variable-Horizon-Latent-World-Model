@@ -216,6 +216,41 @@ Select `--preset simulator_oracle` in standalone OGBench or Meta-World evaluatio
 
 Oracle reports identify `planner_kind = exact_simulator_cem` and include candidate counts, per-plan simulator-step traces, deadline-limited counts, and the same task-cluster intervals as learned CEM. Simulator steps are reported separately from predictor FLOPs: the oracle is an upper-bound baseline, not a predictor-FLOP-matched ablation, so it should not be included in a `--paired` FLOP audit. Real upper-bound benchmark results remain pending.
 
+### Research release evidence compiler
+
+Compile inspected JSON reports into deterministic ablation tables, a failure ledger, a manuscript scaffold, command provenance, and SHA-256 checksums. The output directory must be empty or absent; the compiler never overwrites existing evidence.
+
+```json
+{
+  "schema_version": 1,
+  "title": "Research evidence release",
+  "inputs": [
+    {
+      "label": "ogbench-five-seeds",
+      "path": "outputs/ogbench-sweep.json",
+      "role": "sweep",
+      "evidence_status": "unverified"
+    }
+  ],
+  "commands": [
+    {
+      "argv": ["python", "-m", "worldmodels", "sweep", "--help"],
+      "cwd": ".",
+      "description": "Replace with the exact executed command"
+    }
+  ]
+}
+```
+
+```bash
+python -m worldmodels release-report \
+  --manifest outputs/release-manifest.json \
+  --output-dir outputs/research-release
+python -m worldmodels verify-release --release-dir outputs/research-release
+```
+
+Input paths are relative to the manifest unless absolute. Roles are `sweep`, `evaluation`, `audit`, `diagnostic`, or `other`. Allowed evidence labels are `research_complete`, `comparison_eligible_not_research_complete`, `smoke_only`, `smoke_only_canary`, and `unverified`; unknown scientific statuses remain `unverified`. The compiler does not infer research completion from filenames, successful exits, or checksums. Verification establishes bundle integrity only, not scientific eligibility.
+
 ## Repository layout
 
 - `src/worldmodels/model.py`: variable-step predictor and losses.
@@ -225,6 +260,7 @@ Oracle reports identify `planner_kind = exact_simulator_cem` and include candida
 - `src/worldmodels/vjepa.py`: frozen V-JEPA 2.1 encoder integration.
 - `src/worldmodels/benchmarks/`: OGBench and Meta-World adapters.
 - `src/worldmodels/diagnostics.py`: direct/iterated and uncertainty-regime evaluation.
+- `src/worldmodels/release.py`: deterministic evidence compiler and integrity verifier.
 - `src/worldmodels/cache.py`: sharded latent-cache I/O.
 - `tests/`: unit and integration tests.
 

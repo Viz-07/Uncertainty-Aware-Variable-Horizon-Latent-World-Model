@@ -18,7 +18,7 @@ This matrix separates implemented mechanisms from established findings. A claim 
 | Method is computationally worthwhile | Success versus latency, wall time, forward passes, and GPU FLOPs | Canonical `decision-cycle-v1` infrastructure implemented for whole-planner, reset/step observation-encoding, and decision-cycle FLOPs/latency; real measurements pending |
 | Method compares with strong alternatives | TD-MPC2 and exact MuJoCo oracle-simulator CEM upper bound | Exact simulator CEM, full state restoration, simulator-step accounting, real OGBench/Meta-World smoke checks, pinned TD-MPC2 state-only loader, provenance, cross-representation reset/goal identity audit, clustered intervals, and resumable exact task/seed checkpoint-map sweeps implemented. One official `mw-reach-1` CUDA `reach-v3` episode is an engineering smoke check only; leakage-free OGBench checkpoints, version-matched Meta-World evidence, and real matched-budget scientific comparisons remain pending |
 | Visual robustness transfers under simulated domain shift | Franka tabletop domain randomization and held-out distractors/lighting/camera shifts | Pending |
-| Release is reproducible | Clean tagged checkout, dependency record, command manifest, checksums, and regenerated summaries | Pending |
+| Release is reproducible | Clean tagged checkout, dependency record, command manifest, checksums, and regenerated summaries | Deterministic release compiler and integrity verifier implemented and tested; clean-tag regeneration from complete research evidence pending |
 
 ## Protocol baseline
 
