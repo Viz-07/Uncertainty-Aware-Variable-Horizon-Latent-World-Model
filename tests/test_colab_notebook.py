@@ -27,6 +27,7 @@ class ColabNotebookTests(unittest.TestCase):
         source = self.source("configuration")
         self.assertIn("drive.mount('/content/drive')", source)
         self.assertIn("ARTIFACT_RUN_NAME = PROJECT_REF.replace('/', '_')", source)
+        self.assertIn("'v0.1.0-canary-4'", source)
         self.assertNotIn("ARTIFACTS.mkdir", source)
 
     def test_install_creates_artifacts_after_checkout(self):

@@ -20,6 +20,12 @@ class TinyBackbone(nn.Module):
         return torch.stack((flattened, -flattened), dim=1)
 
 
+class HalfTinyBackbone(nn.Module):
+    def forward(self, images: torch.Tensor) -> torch.Tensor:
+        flattened = images.flatten(1).to(torch.float16)
+        return torch.stack((flattened, -flattened), dim=1)
+
+
 def action_trajectories() -> list[Trajectory]:
     generator = torch.Generator().manual_seed(7)
     basis = torch.randn(2, 4, generator=generator)
@@ -187,6 +193,78 @@ class ActionSupervisedPoolerTests(unittest.TestCase):
             )
         )
         self.assertEqual(report["objective"], "inverse_dynamics_from_adjacent_pooled_latents")
+
+    def test_float16_pooler_training_uses_float32_master_weights(self) -> None:
+        generator = torch.Generator().manual_seed(11)
+        dataset = {
+            "observations": torch.randint(
+                0,
+                256,
+                (4, 2, 2, 3),
+                generator=generator,
+                dtype=torch.uint8,
+            ),
+            "actions": torch.randn(4, 2, generator=generator),
+            "terminals": torch.zeros(4, dtype=torch.bool),
+            "valids": torch.ones(4, dtype=torch.bool),
+        }
+        pooler = CrossAttentionPooler(
+            latent_tokens=2,
+            model_dim=4,
+            heads=2,
+            layers=1,
+            input_dim=12,
+        ).to(dtype=torch.float16)
+
+        report = train_action_supervised_pooler(
+            HalfTinyBackbone(),
+            pooler,
+            dataset,
+            trajectory_id_prefix="cube-train",
+            calibration_fraction=0.0,
+            split_seed=0,
+            steps=1,
+            batch_size=2,
+            learning_rate=1e-3,
+            grad_clip=1.0,
+            seed=0,
+            device="cpu",
+        )
+
+        self.assertEqual(pooler.latent_queries.dtype, torch.float16)
+        self.assertTrue(torch.isfinite(torch.tensor(report["final_action_mse"])))
+        self.assertEqual(report["train_transitions"], 3)
+
+    def test_training_rejects_non_finite_loss_before_saving_metrics(self) -> None:
+        dataset = {
+            "observations": torch.zeros(4, 2, 2, 3, dtype=torch.uint8),
+            "actions": torch.full((4, 2), float("nan")),
+            "terminals": torch.zeros(4, dtype=torch.bool),
+            "valids": torch.ones(4, dtype=torch.bool),
+        }
+        pooler = CrossAttentionPooler(
+            latent_tokens=2,
+            model_dim=4,
+            heads=2,
+            layers=1,
+            input_dim=12,
+        )
+
+        with self.assertRaisesRegex(FloatingPointError, "non-finite.*step 1"):
+            train_action_supervised_pooler(
+                TinyBackbone(),
+                pooler,
+                dataset,
+                trajectory_id_prefix="cube-train",
+                calibration_fraction=0.0,
+                split_seed=0,
+                steps=1,
+                batch_size=2,
+                learning_rate=1e-3,
+                grad_clip=1.0,
+                seed=0,
+                device="cpu",
+            )
 
 
 if __name__ == "__main__":

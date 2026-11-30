@@ -394,16 +394,18 @@ def train_action_supervised_pooler(
     action_head = nn.Linear(
         2 * pooler.latent_queries.shape[1] * pooler.latent_queries.shape[2],
         selected_actions.shape[1],
-    ).to(device=resolved_device, dtype=pooler.latent_queries.dtype)
-    pooler.to(resolved_device).train()
+    ).to(device=resolved_device, dtype=torch.float32)
+    checkpoint_dtype = pooler.latent_queries.dtype
+    pooler.to(device=resolved_device, dtype=torch.float32).train()
     backbone.to(resolved_device).eval()
+    parameters = list(pooler.parameters()) + list(action_head.parameters())
     optimizer = torch.optim.AdamW(
-        list(pooler.parameters()) + list(action_head.parameters()),
+        parameters,
         lr=learning_rate,
     )
     generator = torch.Generator().manual_seed(seed)
     losses = []
-    for _ in range(steps):
+    for step in range(steps):
         sampled = torch.randint(
             len(transition_indices),
             (batch_size,),
@@ -423,8 +425,8 @@ def train_action_supervised_pooler(
         current_images = current_images.permute(0, 3, 1, 2).to(resolved_device)
         following_images = following_images.permute(0, 3, 1, 2).to(resolved_device)
         with torch.no_grad():
-            current_patches = backbone(current_images)
-            following_patches = backbone(following_images)
+            current_patches = backbone(current_images).to(torch.float32)
+            following_patches = backbone(following_images).to(torch.float32)
         current_latents = pooler(current_patches)
         following_latents = pooler(following_patches)
         action_prediction = action_head(
@@ -435,14 +437,20 @@ def train_action_supervised_pooler(
             - action_mean
         ) / action_std
         loss = torch.nn.functional.mse_loss(action_prediction, target_actions)
+        if not bool(torch.isfinite(loss)):
+            raise FloatingPointError(
+                f"non-finite action-supervised pooler loss at step {step + 1}"
+            )
         optimizer.zero_grad(set_to_none=True)
         loss.backward()
-        torch.nn.utils.clip_grad_norm_(
-            list(pooler.parameters()) + list(action_head.parameters()), grad_clip
-        )
+        torch.nn.utils.clip_grad_norm_(parameters, grad_clip)
         optimizer.step()
         losses.append(float(loss.detach().cpu()))
-    pooler.eval()
+    pooler.to(device=resolved_device, dtype=checkpoint_dtype).eval()
+    if not all(bool(torch.isfinite(parameter).all()) for parameter in parameters):
+        raise FloatingPointError(
+            "non-finite action-supervised pooler parameters after training"
+        )
     return {
         "steps": steps,
         "batch_size": batch_size,

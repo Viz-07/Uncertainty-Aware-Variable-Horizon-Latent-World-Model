@@ -109,7 +109,7 @@ Drive layout:
 ├── data/ogbench-mmap/
 └── repo/
     ├── .git/
-    └── outputs/canary/v0.1.0-canary-3/
+    └── outputs/canary/v0.1.0-canary-4/
 ```
 
 Artifacts are isolated by `PROJECT_REF`, so changing the tag or commit cannot silently reuse an earlier canary's checkpoints or reports. Resume the same ref to reuse completed stages. Colab runtimes are not persistent multi-day workers; reconnect to the same Drive checkout after a disconnect. The full extraction and five-seed research program should move to the approved persistent Ubuntu GPU VM after the canary passes.
