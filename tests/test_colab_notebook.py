@@ -27,8 +27,17 @@ class ColabNotebookTests(unittest.TestCase):
         source = self.source("configuration")
         self.assertIn("drive.mount('/content/drive')", source)
         self.assertIn("ARTIFACT_RUN_NAME = PROJECT_REF.replace('/', '_')", source)
-        self.assertIn("'v0.1.0-canary-4'", source)
+        self.assertIn("'v0.1.0-canary-5'", source)
+        self.assertIn(
+            "CACHE_SHARD_SIZE = int(os.environ.get('WORLDMODELS_CACHE_SHARD_SIZE', '8'))",
+            source,
+        )
         self.assertNotIn("ARTIFACTS.mkdir", source)
+
+    def test_cache_uses_incremental_drive_shards(self):
+        source = self.source("run-variants")
+        self.assertIn("'--shard-size', CACHE_SHARD_SIZE,", source)
+        self.assertNotIn("'--shard-size', 64,", source)
 
     def test_install_creates_artifacts_after_checkout(self):
         source = self.source("install-tagged-checkout")
