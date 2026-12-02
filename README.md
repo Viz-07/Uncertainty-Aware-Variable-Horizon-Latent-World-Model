@@ -163,6 +163,21 @@ Evaluation reports include percentile bootstrap confidence intervals over task c
 
 For compute-matched comparisons, add `--paired --flop-budget-per-plan N --flop-tolerance 0.1`. This calibrates each checkpoint's predictor FLOPs, allocates CEM candidates and iterations under the worst-case coarse-plus-fine schedule, fingerprints paired initial/goal latents, and fails if achieved per-plan predictor FLOPs exceed the budget or differ beyond the tolerance. Add `--wall-budget-per-plan S --wall-tolerance 0.1` to apply the same soft deadline to each planning call and audit paired per-plan latencies; the coarse and fine schedules share one deadline, at least one CEM iteration always runs, and refinement is skipped when the coarse pass exhausts it. Because deadlines are checked between iterations, an indivisible iteration or the first mandatory iteration may exceed the requested budget and is rejected when it exceeds the tolerance. Standalone `eval-ogbench`, `eval-ogbench-curve`, and `eval-metaworld` also accept `--wall-budget-per-plan`. Reports retain per-plan FLOP and latency traces plus deadline-limited counts; without a wall budget, wall-clock matching remains explicitly unclaimed.
 
+### Held-out Meta-World goal artifacts
+
+Meta-World fitting remains restricted to the 13 training tasks. The three held-out tasks contribute evaluation goals only, so `goals-metaworld` encodes their successful terminal frames into the same version-2 artifact without creating or appending a training latent cache. The command requires `--allow-evaluation-tasks`, refuses unknown tasks, rejects outputs nested in the raw-data directory, and preserves atomic non-overwriting behavior.
+
+
+```bash
+python -m worldmodels goals-metaworld \
+  --raw-dir data/metaworld-custom16 --output outputs/goals-heldout3.pt \
+  --tasks window-open-v3 handle-pull-v3 push-v3 \
+  --encoder-checkpoint weights/vjepa2.pt --pooler-checkpoint checkpoints/pooler.pt \
+  --allow-evaluation-tasks --device cuda --seed 0
+```
+
+The resulting artifact can be passed to `eval-metaworld --goal-latents` or `sweep --goal-latents`. Its embedded metadata records the train/held-out task split and encoder/pooler identities, while the evaluation path still re-encodes and verifies each raw goal observation before a scientific identity audit can pass.
+
 ### TD-MPC2 strong baseline
 
 TD-MPC2 is registered as a separate external strong baseline, not an adaptive-planner preset or ablation. The adapter pins official source revision `332f19e4aba4bffe2dc736f45ea7f7bdc585903a`, imports model weights with `torch.load(..., weights_only=True)`, records checkpoint/config SHA-256 and source-revision provenance, and loads the pinned upstream agent through its dictionary API without invoking upstream unsafe deserialization.

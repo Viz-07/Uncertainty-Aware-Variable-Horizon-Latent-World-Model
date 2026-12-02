@@ -1232,14 +1232,56 @@ def run_generate_metaworld_data(args: argparse.Namespace) -> dict[str, object]:
     )
 
 
+def _resolve_encoder_dtype(value: str) -> torch.dtype:
+    dtype_name = value.removeprefix("torch.")
+    encoder_dtypes = {
+        "float16": torch.float16,
+        "bfloat16": torch.bfloat16,
+        "float32": torch.float32,
+    }
+    if dtype_name not in encoder_dtypes:
+        raise ValueError("encoder-dtype must be float16, bfloat16, or float32")
+    return encoder_dtypes[dtype_name]
+
+
+def _load_raw_frame_encoder(args: argparse.Namespace, device: torch.device):
+    from .encoder import CrossAttentionPooler, PatchLatentEncoder
+    from .vjepa import load_vjepa2_1_backbone
+
+    encoder_dtype = _resolve_encoder_dtype(args.encoder_dtype)
+    backbone = load_vjepa2_1_backbone(
+        args.vjepa_model,
+        checkpoint=args.encoder_checkpoint,
+        repo_or_dir=args.vjepa_repo,
+        device=device,
+        dtype=encoder_dtype,
+    )
+    pooler = CrossAttentionPooler(
+        latent_tokens=args.latent_tokens,
+        model_dim=args.latent_dim,
+        heads=args.pooler_heads,
+        layers=args.pooler_layers,
+        input_dim=backbone.embed_dim,
+    ).to(device=device, dtype=encoder_dtype)
+    load_checkpoint(args.pooler_checkpoint, model=pooler, device=device)
+    encoder = PatchLatentEncoder(backbone, pooler).to(device).eval()
+    pooler_config = {
+        "latent_tokens": args.latent_tokens,
+        "latent_dim": args.latent_dim,
+        "pooler_heads": args.pooler_heads,
+        "pooler_layers": args.pooler_layers,
+        "input_dim": backbone.embed_dim,
+        "dtype": str(encoder_dtype),
+    }
+    return encoder, pooler_config
+
+
 def run_cache_metaworld(args: argparse.Namespace) -> dict[str, object]:
     from .benchmarks.metaworld import (
         METAWORLD_TRAIN13,
         build_metaworld_goal_artifact,
         build_metaworld_raw_latent_cache,
     )
-    from .encoder import CrossAttentionPooler, PatchLatentEncoder
-    from .vjepa import load_vjepa2_1_backbone
 
     if args.batch_size < 1 or args.shard_size < 1:
         raise ValueError("batch-size and shard-size must be positive")
@@ -1250,15 +1292,6 @@ def run_cache_metaworld(args: argparse.Namespace) -> dict[str, object]:
         raise ValueError("at least one unique Meta-World task is required")
     if any(task not in METAWORLD_TRAIN13 for task in tasks):
         raise ValueError("Meta-World fitting may only use the 13 training tasks")
-    dtype_name = args.encoder_dtype.removeprefix("torch.")
-    encoder_dtypes = {
-        "float16": torch.float16,
-        "bfloat16": torch.bfloat16,
-        "float32": torch.float32,
-    }
-    if dtype_name not in encoder_dtypes:
-        raise ValueError("encoder-dtype must be float16, bfloat16, or float32")
-    encoder_dtype = encoder_dtypes[dtype_name]
     resume = getattr(args, "resume", False)
     cache_path = Path(args.output)
     cached_trajectories = 0
@@ -1280,22 +1313,7 @@ def run_cache_metaworld(args: argparse.Namespace) -> dict[str, object]:
 
     set_seed(args.seed)
     device = _resolve_device(args.device)
-    backbone = load_vjepa2_1_backbone(
-        args.vjepa_model,
-        checkpoint=args.encoder_checkpoint,
-        repo_or_dir=args.vjepa_repo,
-        device=device,
-        dtype=encoder_dtype,
-    )
-    pooler = CrossAttentionPooler(
-        latent_tokens=args.latent_tokens,
-        model_dim=args.latent_dim,
-        heads=args.pooler_heads,
-        layers=args.pooler_layers,
-        input_dim=backbone.embed_dim,
-    ).to(device=device, dtype=encoder_dtype)
-    load_checkpoint(args.pooler_checkpoint, model=pooler, device=device)
-    encoder = PatchLatentEncoder(backbone, pooler).to(device).eval()
+    encoder, pooler_config = _load_raw_frame_encoder(args, device)
     metadata = {
         "raw_dir": str(Path(args.raw_dir).resolve()),
         "tasks": list(tasks),
@@ -1303,14 +1321,7 @@ def run_cache_metaworld(args: argparse.Namespace) -> dict[str, object]:
         "vjepa_checkpoint": str(Path(args.encoder_checkpoint).resolve()),
         "vjepa_repo": args.vjepa_repo,
         "pooler_checkpoint": str(Path(args.pooler_checkpoint).resolve()),
-        "pooler_config": {
-            "latent_tokens": args.latent_tokens,
-            "latent_dim": args.latent_dim,
-            "pooler_heads": args.pooler_heads,
-            "pooler_layers": args.pooler_layers,
-            "input_dim": backbone.embed_dim,
-            "dtype": str(encoder_dtype),
-        },
+        "pooler_config": pooler_config,
         "batch_size": args.batch_size,
         "shard_size": args.shard_size,
         "max_episodes_per_task": args.max_episodes_per_task,
@@ -1384,6 +1395,84 @@ def run_cache_metaworld(args: argparse.Namespace) -> dict[str, object]:
             for task, goal in goal_artifact["latents"].items()
         },
         "resume": resume,
+    }
+
+
+def run_goals_metaworld(args: argparse.Namespace) -> dict[str, object]:
+    from .benchmarks.metaworld import (
+        METAWORLD_CUSTOM16,
+        METAWORLD_HELDOUT3,
+        METAWORLD_TRAIN13,
+        build_metaworld_goal_artifact,
+    )
+
+    if args.batch_size < 1:
+        raise ValueError("batch-size must be positive")
+    if args.max_episodes_per_task is not None and args.max_episodes_per_task < 1:
+        raise ValueError("max-episodes-per-task must be positive")
+    if not args.tasks:
+        raise ValueError("--tasks is required for held-out Meta-World goal artifacts")
+    tasks = tuple(args.tasks)
+    if len(set(tasks)) != len(tasks):
+        raise ValueError("Meta-World tasks must be unique")
+    unknown_tasks = [task for task in tasks if task not in METAWORLD_CUSTOM16]
+    if unknown_tasks:
+        raise ValueError(f"unsupported Meta-World tasks: {', '.join(unknown_tasks)}")
+    heldout_tasks = [task for task in tasks if task in METAWORLD_HELDOUT3]
+    if heldout_tasks and not args.allow_evaluation_tasks:
+        raise ValueError(
+            "held-out Meta-World tasks require --allow-evaluation-tasks because "
+            "they may only contribute evaluation goals"
+        )
+
+    raw_root = Path(args.raw_dir).resolve()
+    output_path = Path(args.output).resolve()
+    if output_path == raw_root or output_path.is_relative_to(raw_root):
+        raise ValueError("goal artifact output must not be inside the raw data directory")
+    if output_path.exists() and not args.overwrite:
+        raise FileExistsError(f"goal artifact already exists: {output_path}")
+
+    set_seed(args.seed)
+    device = _resolve_device(args.device)
+    encoder, pooler_config = _load_raw_frame_encoder(args, device)
+    goal_artifact = build_metaworld_goal_artifact(
+        raw_root,
+        encoder,
+        tasks,
+        batch_size=args.batch_size,
+        max_episodes_per_task=args.max_episodes_per_task,
+    )
+    goal_artifact["metadata"] = {
+        "purpose": "metaworld_goal_encodings",
+        "raw_dir": str(raw_root),
+        "tasks": list(tasks),
+        "train_tasks": [task for task in tasks if task in METAWORLD_TRAIN13],
+        "heldout_tasks": heldout_tasks,
+        "vjepa_model": args.vjepa_model,
+        "vjepa_checkpoint": str(Path(args.encoder_checkpoint).resolve()),
+        "vjepa_repo": args.vjepa_repo,
+        "pooler_checkpoint": str(Path(args.pooler_checkpoint).resolve()),
+        "pooler_config": pooler_config,
+        "batch_size": args.batch_size,
+        "max_episodes_per_task": args.max_episodes_per_task,
+        "seed": args.seed,
+        "device": str(device),
+        "torch_version": str(torch.__version__),
+    }
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    temporary_path = output_path.with_suffix(output_path.suffix + ".tmp")
+    torch.save(goal_artifact, temporary_path)
+    temporary_path.replace(output_path)
+    return {
+        "device": str(device),
+        "tasks": list(tasks),
+        "heldout_tasks": heldout_tasks,
+        "goal_latents": str(output_path),
+        "goal_artifact_identity": _sweep_artifact_identity(output_path),
+        "goal_counts": {
+            task: int(goal.shape[0])
+            for task, goal in goal_artifact["latents"].items()
+        },
     }
 
 
@@ -2942,6 +3031,41 @@ def main() -> None:
     cache_metaworld.add_argument("--seed", type=int, default=0)
     cache_metaworld.add_argument("--device", default="auto")
     cache_metaworld.set_defaults(handler=run_cache_metaworld)
+
+    goals_metaworld = subparsers.add_parser(
+        "goals-metaworld",
+        help=(
+            "encode task goals as a version-2 artifact without creating a training "
+            "latent cache; held-out tasks require --allow-evaluation-tasks"
+        ),
+    )
+    goals_metaworld.add_argument("--raw-dir", required=True)
+    goals_metaworld.add_argument("--output", required=True)
+    goals_metaworld.add_argument("--tasks", nargs="+", required=True)
+    goals_metaworld.add_argument("--encoder-checkpoint", required=True)
+    goals_metaworld.add_argument("--pooler-checkpoint", required=True)
+    goals_metaworld.add_argument("--max-episodes-per-task", type=int)
+    goals_metaworld.add_argument("--vjepa-model", default="large")
+    goals_metaworld.add_argument("--vjepa-repo", default="facebookresearch/vjepa2")
+    goals_metaworld.add_argument("--latent-tokens", type=int, default=16)
+    goals_metaworld.add_argument("--latent-dim", type=int, default=384)
+    goals_metaworld.add_argument("--pooler-heads", type=int, default=8)
+    goals_metaworld.add_argument("--pooler-layers", type=int, default=2)
+    goals_metaworld.add_argument("--encoder-dtype", default="float32")
+    goals_metaworld.add_argument("--batch-size", type=int, default=64)
+    goals_metaworld.add_argument(
+        "--allow-evaluation-tasks",
+        action="store_true",
+        help="permit the three held-out Meta-World tasks for evaluation goals only",
+    )
+    goals_metaworld.add_argument(
+        "--overwrite",
+        action="store_true",
+        help="replace an existing goal artifact after its path has been checked",
+    )
+    goals_metaworld.add_argument("--seed", type=int, default=0)
+    goals_metaworld.add_argument("--device", default="auto")
+    goals_metaworld.set_defaults(handler=run_goals_metaworld)
 
     eval_ogbench = subparsers.add_parser(
         "eval-ogbench",

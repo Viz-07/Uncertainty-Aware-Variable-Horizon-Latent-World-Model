@@ -29,6 +29,7 @@ This matrix separates implemented mechanisms from established findings. A claim 
 - Global stop thresholds apply only to threshold-enabled presets; deterministic, no-uncertainty, no-refinement, fixed-horizon, and one-step controls cannot be silently re-enabled by a CLI threshold.
 - Version-2 caches store deterministic trajectory IDs, train/calibration/test labels, cluster IDs, and compact cloned tensor storage. OGBench uses per-trajectory cluster IDs; resume rejects environment-wide identities and mismatched cluster-policy metadata.
 - Thresholds are fitted on calibration only; test diagnostics and planning use fixed thresholds.
+- Meta-World held-out tasks may be encoded through `goals-metaworld` only after an explicit evaluation-task flag. That path writes a version-2 goal artifact and does not create or append a training latent cache.
 - Calibration reports include Gaussian NLL, reliability bins, ECE, interval coverage, and whole-cluster bootstrap confidence intervals.
 - Per-evaluation intervals resample complete task clusters (`task-{task_id}` for OGBench, task name for Meta-World). Sweeps add seed-cluster intervals for aggregate metrics and pooled-across-seed task-cluster intervals for episode metrics. Ratio metrics are recomputed from resampled rows; fewer than two clusters yields an explicitly unavailable interval.
 - Multi-seed model ablations require separately trained per-seed checkpoints; sweeps record checkpoint/config/split identities and can attach matching validation evidence.

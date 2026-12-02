@@ -5,6 +5,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+import numpy as np
 import torch
 from torch import nn
 
@@ -12,6 +13,7 @@ from worldmodels.__main__ import (
     run_cache_metaworld,
     run_cache_ogbench,
     run_generate_metaworld_data,
+    run_goals_metaworld,
 )
 from worldmodels.benchmarks.metaworld import METAWORLD_CUSTOM16
 from worldmodels.cache import CacheManifest, load_trajectory_cache
@@ -287,6 +289,127 @@ class OGBenchCacheCommandTests(unittest.TestCase):
         )
         with self.assertRaisesRegex(ValueError, "--pooler-checkpoint or --pooler-output"):
             run_cache_ogbench(args)
+
+
+class MetaWorldGoalCommandTests(unittest.TestCase):
+    def _args(
+        self,
+        root: Path,
+        *,
+        tasks: list[str],
+        allow_evaluation_tasks: bool = False,
+        overwrite: bool = False,
+    ) -> argparse.Namespace:
+        encoder_checkpoint = root / "vjepa.pt"
+        encoder_checkpoint.touch()
+        pooler_checkpoint = root / "pooler.pt"
+        save_checkpoint(
+            pooler_checkpoint,
+            CrossAttentionPooler(
+                latent_tokens=2,
+                model_dim=8,
+                heads=2,
+                layers=1,
+                input_dim=4,
+            ),
+        )
+        return argparse.Namespace(
+            raw_dir=str(root / "raw"),
+            output=str(root / "goals.pt"),
+            tasks=tasks,
+            encoder_checkpoint=str(encoder_checkpoint),
+            pooler_checkpoint=str(pooler_checkpoint),
+            max_episodes_per_task=None,
+            vjepa_model="base",
+            vjepa_repo="facebookresearch/vjepa2",
+            latent_tokens=2,
+            latent_dim=8,
+            pooler_heads=2,
+            pooler_layers=1,
+            encoder_dtype="float32",
+            batch_size=2,
+            allow_evaluation_tasks=allow_evaluation_tasks,
+            overwrite=overwrite,
+            seed=4,
+            device="cpu",
+        )
+
+    def _write_raw_episode(self, raw_dir: Path, task: str, index: int) -> None:
+        task_dir = raw_dir / task
+        task_dir.mkdir(parents=True, exist_ok=True)
+        frames = np.full((2, 8, 8, 3), index + 1, dtype=np.uint8)
+        states = np.asarray(
+            [[0.0, 0.0, 0.0, float(index), 1.0, 2.0], [0.0, 0.0, 0.0, 3.0, 4.0, 5.0]],
+            dtype=np.float32,
+        )
+        np.savez(
+            task_dir / f"episode_{index:06d}.npz",
+            observations=frames,
+            state_observations=states,
+            success=np.asarray(True),
+        )
+
+    def test_heldout_goal_encoding_requires_an_explicit_evaluation_flag(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self._write_raw_episode(root / "raw", "window-open-v3", 0)
+            args = self._args(root, tasks=["window-open-v3"])
+            with (
+                patch(
+                    "worldmodels.vjepa.load_vjepa2_1_backbone",
+                    return_value=TinyBackbone(),
+                ),
+                self.assertRaisesRegex(ValueError, "held-out Meta-World tasks"),
+            ):
+                run_goals_metaworld(args)
+            self.assertFalse(Path(args.output).exists())
+
+    def test_heldout_goal_encoding_writes_only_a_goal_artifact(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for index in range(2):
+                self._write_raw_episode(root / "raw", "window-open-v3", index)
+            args = self._args(
+                root,
+                tasks=["window-open-v3"],
+                allow_evaluation_tasks=True,
+            )
+            with patch(
+                "worldmodels.vjepa.load_vjepa2_1_backbone",
+                return_value=TinyBackbone(),
+            ):
+                result = run_goals_metaworld(args)
+
+            self.assertEqual(result["heldout_tasks"], ["window-open-v3"])
+            self.assertEqual(result["goal_counts"], {"window-open-v3": 2})
+            artifact = torch.load(args.output, weights_only=True, map_location="cpu")
+            self.assertEqual(artifact["format_version"], 2)
+            self.assertEqual(tuple(artifact["latents"]["window-open-v3"].shape), (2, 2, 8))
+            self.assertEqual(tuple(artifact["goal_positions"]["window-open-v3"].shape), (2, 3))
+            self.assertTrue(torch.equal(artifact["goal_positions"]["window-open-v3"][1], torch.tensor([3.0, 4.0, 5.0])))
+            self.assertEqual(artifact["metadata"]["heldout_tasks"], ["window-open-v3"])
+            self.assertEqual(artifact["metadata"]["train_tasks"], [])
+            self.assertEqual(artifact["metadata"]["seed"], 4)
+            self.assertFalse(Path(root / "cache").exists())
+
+            with (
+                patch(
+                    "worldmodels.vjepa.load_vjepa2_1_backbone",
+                    return_value=TinyBackbone(),
+                ),
+                self.assertRaises(FileExistsError),
+            ):
+                run_goals_metaworld(args)
+
+            args.output = str(root / "raw" / "unsafe.pt")
+            with (
+                patch(
+                    "worldmodels.vjepa.load_vjepa2_1_backbone",
+                    return_value=TinyBackbone(),
+                ),
+                self.assertRaisesRegex(ValueError, "must not be inside"),
+            ):
+                run_goals_metaworld(args)
 
 
 class MetaWorldDataCommandTests(unittest.TestCase):
