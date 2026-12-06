@@ -266,11 +266,11 @@ def run_train_pooler(args: argparse.Namespace) -> dict[str, object]:
         seed=args.seed,
         device=device,
         max_trajectories=args.max_trajectories,
-        inverse_pair_weight=getattr(args, "inverse_pair_weight", 0.5),
+        inverse_pair_weight=getattr(args, "inverse_pair_weight", 0.25),
         inverse_delta_weight=getattr(args, "inverse_delta_weight", 1.0),
         forward_weight=getattr(args, "forward_weight", 0.5),
-        variance_weight=getattr(args, "pooler_variance_weight", 0.5),
-        covariance_weight=getattr(args, "pooler_covariance_weight", 2.0),
+        variance_weight=getattr(args, "pooler_variance_weight", 4.0),
+        covariance_weight=getattr(args, "pooler_covariance_weight", 8.0),
     )
     supervised_metadata = {
         **pooler_metadata,
@@ -2803,11 +2803,11 @@ def main() -> None:
     train_pooler.add_argument("--steps", type=int, default=300)
     train_pooler.add_argument("--learning-rate", type=float, default=1e-4)
     train_pooler.add_argument("--grad-clip", type=float, default=1.0)
-    train_pooler.add_argument("--inverse-pair-weight", type=float, default=0.5)
+    train_pooler.add_argument("--inverse-pair-weight", type=float, default=0.25)
     train_pooler.add_argument("--inverse-delta-weight", type=float, default=1.0)
     train_pooler.add_argument("--forward-weight", type=float, default=0.5)
-    train_pooler.add_argument("--pooler-variance-weight", type=float, default=0.5)
-    train_pooler.add_argument("--pooler-covariance-weight", type=float, default=2.0)
+    train_pooler.add_argument("--pooler-variance-weight", type=float, default=4.0)
+    train_pooler.add_argument("--pooler-covariance-weight", type=float, default=8.0)
     train_pooler.add_argument("--max-trajectories", type=int, default=32)
     train_pooler.add_argument("--calibration-fraction", type=float, default=0.2)
     train_pooler.add_argument("--seed", type=int, default=0)
@@ -2870,13 +2870,13 @@ def main() -> None:
         "--action-contrast-weight",
         type=float,
         default=0.0,
-        help="weight for raising Gaussian NLL on action-corrupted predictions",
+        help="weight for raising predictive variance on action-corrupted chunks",
     )
     train.add_argument(
         "--action-contrast-margin",
         type=float,
         default=0.1,
-        help="minimum NLL separation between corrupted and clean action sequences",
+        help="minimum per-sample log-variance separation between corrupted and clean action chunks",
     )
     train.add_argument(
         "--deterministic",

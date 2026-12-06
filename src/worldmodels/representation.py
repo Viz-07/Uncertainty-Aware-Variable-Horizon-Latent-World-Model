@@ -378,11 +378,11 @@ def train_action_supervised_pooler(
     seed: int,
     device: str | torch.device,
     max_trajectories: int | None = None,
-    inverse_pair_weight: float = 0.5,
+    inverse_pair_weight: float = 0.25,
     inverse_delta_weight: float = 1.0,
     forward_weight: float = 0.5,
-    variance_weight: float = 0.5,
-    covariance_weight: float = 2.0,
+    variance_weight: float = 4.0,
+    covariance_weight: float = 8.0,
 ) -> dict[str, object]:
     if steps < 1 or batch_size < 1:
         raise ValueError("steps and batch-size must be positive")

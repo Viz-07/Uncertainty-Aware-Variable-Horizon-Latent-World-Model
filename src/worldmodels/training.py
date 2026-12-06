@@ -84,25 +84,13 @@ def train_steps(
                 batch["action_mask"],
                 batch["horizon"],
             )
-            shuffled_variance = shuffled_prediction.log_var.exp()
-            shuffled_nll = 0.5 * (
-                (shuffled_prediction.mu - batch["z_target"]).square()
-                / shuffled_variance
-                + shuffled_prediction.log_var
-            ).mean()
-            positive_nll = (
-                0.5
-                * (
-                    (prediction.mu - batch["z_target"]).square()
-                    / prediction.log_var.exp()
-                    + prediction.log_var
-                )
-                .mean()
-                .detach()
-            )
+            # Per-sample, non-detached separation: a batch-mean or detached
+            # variant is satisfied by inflating variance everywhere, which
+            # leaves shuffled-action AUROC at chance and worsens the fit.
             losses["action_contrast"] = torch.nn.functional.relu(
-                model.config.action_contrast_margin - (shuffled_nll - positive_nll)
-            )
+                model.config.action_contrast_margin
+                - (shuffled_prediction.log_var - prediction.log_var).mean(dim=(1, 2))
+            ).mean()
             losses["loss"] = losses["loss"] + contrast_weight * losses["action_contrast"]
         else:
             losses["action_contrast"] = prediction.mu.new_zeros(())

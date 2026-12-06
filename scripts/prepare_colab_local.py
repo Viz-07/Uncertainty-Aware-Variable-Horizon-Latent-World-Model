@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any
 
 DEFAULT_ENV = "visual-cube-single-play-v0"
-DEFAULT_REF = "v0.1.0-canary-6"
+DEFAULT_REF = "v0.1.0-canary-7"
 DEFAULT_VJEPA_REPO_URL = "https://github.com/facebookresearch/vjepa2.git"
 DEFAULT_CHECKPOINT_NAME = "vjepa2_1_vitb_dist_vitG_384.pt"
 MANIFEST_VERSION = 1

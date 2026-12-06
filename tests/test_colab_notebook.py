@@ -27,7 +27,7 @@ class ColabNotebookTests(unittest.TestCase):
         source = self.source("configuration")
         self.assertIn("drive.mount('/content/drive')", source)
         self.assertIn("ARTIFACT_RUN_NAME = PROJECT_REF.replace('/', '_')", source)
-        self.assertIn("'v0.1.0-canary-6'", source)
+        self.assertIn("'v0.1.0-canary-7'", source)
         self.assertIn(
             "CACHE_SHARD_SIZE = int(os.environ.get('WORLDMODELS_CACHE_SHARD_SIZE', '8'))",
             source,
@@ -42,10 +42,11 @@ class ColabNotebookTests(unittest.TestCase):
     def test_canary_trains_rank_regularized_pooler_and_contrastive_predictor(self):
         config = self.source("configuration")
         for declaration in (
-            "POOLER_VARIANCE_WEIGHT = ",
-            "POOLER_COVARIANCE_WEIGHT = ",
-            "ACTION_CONTRAST_WEIGHT = ",
-            "ACTION_CONTRAST_MARGIN = ",
+            "POOLER_INVERSE_PAIR_WEIGHT = 0.25",
+            "POOLER_VARIANCE_WEIGHT = 4.0",
+            "POOLER_COVARIANCE_WEIGHT = 8.0",
+            "ACTION_CONTRAST_WEIGHT = 1.0",
+            "ACTION_CONTRAST_MARGIN = 1.0",
             "ENSEMBLE_SIZE = ",
         ):
             with self.subTest(declaration=declaration):

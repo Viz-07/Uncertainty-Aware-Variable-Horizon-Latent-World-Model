@@ -111,7 +111,7 @@ Drive layout:
 ├── data/ogbench-mmap/
 └── repo/
     ├── .git/
-    └── outputs/canary/v0.1.0-canary-6/
+    └── outputs/canary/v0.1.0-canary-7/
 ```
 
 Artifacts are isolated by `PROJECT_REF`, so changing the tag or commit cannot silently reuse an earlier canary's checkpoints or reports. Resume the same ref to reuse completed stages. Colab runtimes are not persistent multi-day workers; reconnect to the same Drive checkout after a disconnect. The full extraction and five-seed research program should move to the approved persistent Ubuntu GPU VM after the canary passes.
@@ -122,7 +122,7 @@ If the repository is private, upload a source archive of the tagged checkout to 
 
 The Colab workflow in `notebooks/colab_canary.ipynb` compares a seeded random pooler with an action-supervised pooler on a deterministic, trajectory-complete cube-single subset. Pooler fitting and representation probes use training trajectories only; official validation trajectories remain test-only. The notebook writes resumable checkpoints, cache manifests, logs, and JSON diagnostics to Drive, and evaluates pre-registered scaling gates without claiming benchmark results.
 
-The pooler objective is composite rather than inverse-dynamics only: adjacent-pair inverse prediction, latent-delta inverse prediction, normalized forward-delta prediction, and VICReg-style variance/covariance rank regularization. The predictor additionally receives an action-contrast term (`--action-contrast-weight`, `--action-contrast-margin`) that forces the heteroscedastic NLL of action-corrupted chunks above clean chunks using the same corruption protocol as the diagnostic gate, and canary predictors are ensembles so epistemic variance contributes. Canary v5 failed the counterfactual-sensitivity, effective-rank, and shuffled-action-AUROC gates; v6 is the corresponding fix and must clear them before production extraction is authorized.
+The pooler objective is composite rather than inverse-dynamics only: adjacent-pair inverse prediction, latent-delta inverse prediction, normalized forward-delta prediction, and VICReg-style variance/covariance rank regularization (canary weights `0.25 / 1.0 / 0.5 / 4.0 / 8.0`). The predictor additionally receives an action-contrast term (`--action-contrast-weight`, `--action-contrast-margin`) that pushes the per-sample predictive log-variance of an action-corrupted chunk at least a margin above the clean chunk, using the same corruption protocol as the diagnostic gate, and canary predictors are ensembles so epistemic variance contributes. Canary v5 failed the counterfactual-sensitivity, effective-rank, and shuffled-action-AUROC gates; the v6 contrast term was an NLL difference against a detached reference and CPU pre-flight proved it inert, so v7 replaces it and retunes both stages (evidence in `docs/research-claims.md`). No canary authorizes production extraction until its returned Drive artifacts clear the gates.
 
 The equivalent commands are:
 
@@ -132,11 +132,11 @@ python -m worldmodels train-pooler --env visual-cube-single-play-v0 \
   --random-output checkpoints/random-pooler.pt \
   --output checkpoints/action-supervised-pooler.pt \
   --report outputs/train-pooler.json --max-trajectories 32 --seed 0 --device cuda \
-  --inverse-pair-weight 0.5 --inverse-delta-weight 1.0 --forward-weight 0.5 \
-  --pooler-variance-weight 0.5 --pooler-covariance-weight 2.0
+  --inverse-pair-weight 0.25 --inverse-delta-weight 1.0 --forward-weight 0.5 \
+  --pooler-variance-weight 4.0 --pooler-covariance-weight 8.0
 python -m worldmodels train --cache outputs/train-cache --split train \
   --horizons 1 2 4 8 16 --model-dim 256 --ensemble-size 3 \
-  --action-contrast-weight 0.5 --action-contrast-margin 0.25 \
+  --action-contrast-weight 1.0 --action-contrast-margin 1.0 \
   --seed 0 --device cuda --output outputs/action-supervised/predictor.pt
 python -m worldmodels representation-diagnostics \
   --train-cache outputs/train-cache --cache outputs/validation-cache --split test \

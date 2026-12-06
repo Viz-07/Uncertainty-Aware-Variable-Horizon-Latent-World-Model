@@ -271,6 +271,68 @@ class JumpPredictorTests(unittest.TestCase):
         self.assertTrue(torch.isfinite(model.log_var_head.weight.grad).all())
         self.assertGreater(float(model.log_var_head.weight.grad.abs().sum()), 0.0)
 
+    def test_action_contrast_penalizes_per_sample_log_variance_gap(self) -> None:
+        class StubPredictor(JumpPredictor):
+            def __init__(self, config: ModelConfig, outputs: list[Prediction]) -> None:
+                super().__init__(config)
+                self.outputs = list(outputs)
+
+            def forward(self, *args, **kwargs) -> Prediction:
+                return self.outputs.pop(0)
+
+        config = replace(
+            self.config,
+            cosine_weight=0.0,
+            inverse_dynamics_weight=0.0,
+            action_contrast_weight=1.0,
+            action_contrast_margin=0.5,
+        )
+        clean_log_var = torch.zeros(2, 4, 8, requires_grad=True)
+        shuffled_log_var = torch.stack(
+            [torch.full((4, 8), 1.0), torch.full((4, 8), 0.2)]
+        ).requires_grad_(True)
+        predictions = [
+            Prediction(
+                mu=torch.zeros(2, 4, 8),
+                log_var=clean_log_var,
+                inverse_actions=torch.zeros(2, 8, 3),
+            ),
+            Prediction(
+                mu=torch.zeros(2, 4, 8),
+                log_var=shuffled_log_var,
+                inverse_actions=torch.zeros(2, 8, 3),
+            ),
+        ]
+        batch = {
+            "z_t": torch.randn(2, 4, 8),
+            "z_target": torch.zeros(2, 4, 8),
+            "actions": torch.randn(2, 8, 3),
+            "action_mask": torch.ones(2, 8, dtype=torch.bool),
+            "horizon": torch.tensor([8, 8]),
+        }
+        model = StubPredictor(config, predictions)
+        metrics = train_steps(
+            model,
+            [batch],
+            torch.optim.SGD(model.parameters(), lr=0.0),
+            TrainingConfig(batch_size=2, variance_warmup_steps=0, grad_clip=1.0),
+            "cpu",
+            num_steps=1,
+            action_contrast_seed=3,
+        )
+        self.assertAlmostEqual(metrics["action_contrast"], 0.15, places=5)
+        scale = 1.0 / (2 * config.latent_tokens * config.latent_dim)
+        self.assertTrue(torch.equal(shuffled_log_var.grad[0], torch.zeros(4, 8)))
+        self.assertTrue(
+            torch.allclose(shuffled_log_var.grad[1], torch.full((4, 8), -scale))
+        )
+        self.assertTrue(
+            torch.allclose(
+                clean_log_var.grad[1] - clean_log_var.grad[0],
+                torch.full((4, 8), scale),
+            )
+        )
+
     def test_corrupt_action_batch_preserves_invalid_positions(self) -> None:
         generator = torch.Generator().manual_seed(19)
         actions = torch.arange(2 * 4 * 3, dtype=torch.float32).reshape(2, 4, 3)
