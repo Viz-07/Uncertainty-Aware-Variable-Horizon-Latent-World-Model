@@ -17,7 +17,7 @@ from .calibration import (
     reliability_bins,
     select_stop_threshold,
 )
-from .model import JumpPredictor
+from .model import JumpPredictor, corrupt_action_batch
 from .uncertainty import ManifoldIndex
 
 
@@ -106,47 +106,6 @@ def _finite_or_none(value: float) -> float | None:
     return value if math.isfinite(value) else None
 
 
-def _corrupt_actions(
-    actions: Tensor,
-    mask: Tensor,
-    horizons: Tensor,
-    generator: torch.Generator,
-) -> Tensor:
-    corrupted = actions.clone()
-    for batch_index, horizon_value in enumerate(horizons.tolist()):
-        horizon = int(horizon_value)
-        if horizon == 1 and mask[batch_index, 0]:
-            while True:
-                replacement = torch.randn(
-                    actions.shape[-1],
-                    dtype=actions.dtype,
-                    device=actions.device,
-                    generator=generator,
-                )
-                if not torch.equal(replacement, actions[batch_index, 0]):
-                    break
-            corrupted[batch_index, 0] = replacement
-        elif horizon > 1:
-            valid_indices = mask[batch_index, :horizon].nonzero(as_tuple=True)[0]
-            if valid_indices.numel() > 1:
-                identity = torch.arange(valid_indices.numel(), device=actions.device)
-                permutation = torch.randperm(
-                    valid_indices.numel(),
-                    device=actions.device,
-                    generator=generator,
-                )
-                while torch.equal(permutation, identity):
-                    permutation = torch.randperm(
-                        valid_indices.numel(),
-                        device=actions.device,
-                        generator=generator,
-                    )
-                corrupted[batch_index, valid_indices] = actions[
-                    batch_index, valid_indices[permutation]
-                ]
-    return torch.where(mask.unsqueeze(-1), corrupted, actions)
-
-
 def _summarize_regime(regime: dict[str, Tensor]) -> dict[str, float | int | None]:
     return {
         "count": regime["l2"].numel(),
@@ -215,7 +174,7 @@ def evaluate_uncertainty_regimes(
             actions = batch["actions"]
             mask = batch["action_mask"]
             horizons = batch["horizon"]
-            shuffled_actions = _corrupt_actions(actions, mask, horizons, generator)
+            shuffled_actions = corrupt_action_batch(actions, mask, horizons, generator)
             ood_noise = torch.randn(
                 batch["z_t"].shape,
                 dtype=batch["z_t"].dtype,

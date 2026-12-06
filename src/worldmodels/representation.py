@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping
 from itertools import islice
 from pathlib import Path
@@ -338,6 +339,30 @@ def evaluate_representation_cache(
     }
 
 
+def _vicreg_loss(
+    states: Tensor,
+    variance_weight: float,
+    covariance_weight: float,
+) -> tuple[Tensor, Tensor]:
+    if states.ndim != 3 or states.shape[0] < 2:
+        return states.new_zeros(()), states.new_zeros(())
+    centered = states - states.mean(dim=0, keepdim=True)
+    variance = centered.square().mean(dim=0)
+    std = (variance + 1e-4).sqrt()
+    variance_loss = torch.nn.functional.relu(1.0 - std).mean()
+    normalized = centered / std.detach().unsqueeze(0)
+    covariance_losses = []
+    for token_index in range(states.shape[1]):
+        token_values = normalized[:, token_index]
+        covariance = token_values.T @ token_values / (states.shape[0] - 1)
+        diagonal = covariance.diagonal()
+        off_diagonal = covariance.pow(2).sum() - diagonal.pow(2).sum()
+        denominator = max(states.shape[2] * (states.shape[2] - 1), 1)
+        covariance_losses.append(off_diagonal / denominator)
+    covariance_loss = torch.stack(covariance_losses).mean()
+    return variance_weight * variance_loss, covariance_weight * covariance_loss
+
+
 def train_action_supervised_pooler(
     backbone: nn.Module,
     pooler: CrossAttentionPooler,
@@ -353,6 +378,11 @@ def train_action_supervised_pooler(
     seed: int,
     device: str | torch.device,
     max_trajectories: int | None = None,
+    inverse_pair_weight: float = 0.5,
+    inverse_delta_weight: float = 1.0,
+    forward_weight: float = 0.5,
+    variance_weight: float = 0.5,
+    covariance_weight: float = 2.0,
 ) -> dict[str, object]:
     if steps < 1 or batch_size < 1:
         raise ValueError("steps and batch-size must be positive")
@@ -360,6 +390,21 @@ def train_action_supervised_pooler(
         raise ValueError("learning-rate and grad-clip must be positive")
     if max_trajectories is not None and max_trajectories < 1:
         raise ValueError("max-trajectories must be positive")
+    objective_weights = (
+        inverse_pair_weight,
+        inverse_delta_weight,
+        forward_weight,
+        variance_weight,
+        covariance_weight,
+    )
+    try:
+        numeric_objective_weights = [float(weight) for weight in objective_weights]
+    except (TypeError, ValueError) as error:
+        raise ValueError("pooler objective weights must be finite and non-negative") from error
+    if not all(
+        math.isfinite(weight) and weight >= 0.0 for weight in numeric_objective_weights
+    ):
+        raise ValueError("pooler objective weights must be finite and non-negative")
     resolved_device = torch.device(device)
     ranges = transition_dataset_episode_ranges(dataset)
     if max_trajectories is not None:
@@ -382,6 +427,8 @@ def train_action_supervised_pooler(
             calibration_trajectories += 1
     if not transition_indices:
         raise ValueError("action-supervised pooler training found no train transitions")
+    if batch_size == 1 and (variance_weight > 0 or covariance_weight > 0):
+        raise ValueError("pooler batch-size must be at least two for rank regularization")
     observations = dataset["observations"]
     raw_actions = dataset["actions"]
     selected_actions = torch.as_tensor(
@@ -391,20 +438,44 @@ def train_action_supervised_pooler(
     action_std = selected_actions.std(dim=0, unbiased=False).clamp_min(1e-6).to(
         resolved_device
     )
-    action_head = nn.Linear(
-        2 * pooler.latent_queries.shape[1] * pooler.latent_queries.shape[2],
-        selected_actions.shape[1],
+    latent_tokens = int(pooler.latent_queries.shape[1])
+    latent_dim = int(pooler.latent_queries.shape[2])
+    latent_features = latent_tokens * latent_dim
+    action_dim = int(selected_actions.shape[1])
+    pair_action_head = nn.Linear(2 * latent_features, action_dim).to(
+        device=resolved_device, dtype=torch.float32
+    )
+    delta_action_head = nn.Linear(latent_features, action_dim).to(
+        device=resolved_device, dtype=torch.float32
+    )
+    forward_delta_head = nn.Sequential(
+        nn.Linear(latent_features + action_dim, latent_features),
+        nn.GELU(),
+        nn.Linear(latent_features, latent_features),
     ).to(device=resolved_device, dtype=torch.float32)
     checkpoint_dtype = pooler.latent_queries.dtype
     pooler.to(device=resolved_device, dtype=torch.float32).train()
     backbone.to(resolved_device).eval()
-    parameters = list(pooler.parameters()) + list(action_head.parameters())
+    parameters = (
+        list(pooler.parameters())
+        + list(pair_action_head.parameters())
+        + list(delta_action_head.parameters())
+        + list(forward_delta_head.parameters())
+    )
     optimizer = torch.optim.AdamW(
         parameters,
         lr=learning_rate,
     )
     generator = torch.Generator().manual_seed(seed)
-    losses = []
+    component_names = (
+        "inverse_pair",
+        "inverse_delta",
+        "forward_delta",
+        "variance",
+        "covariance",
+        "total",
+    )
+    losses = {name: [] for name in component_names}
     for step in range(steps):
         sampled = torch.randint(
             len(transition_indices),
@@ -429,15 +500,49 @@ def train_action_supervised_pooler(
             following_patches = backbone(following_images).to(torch.float32)
         current_latents = pooler(current_patches)
         following_latents = pooler(following_patches)
-        action_prediction = action_head(
-            torch.cat((current_latents, following_latents), dim=1).flatten(1)
-        )
+        current_flat = current_latents.flatten(1)
+        following_flat = following_latents.flatten(1)
+        latent_delta = following_flat - current_flat
         target_actions = (
             torch.as_tensor(raw_actions[indices], dtype=torch.float32).to(resolved_device)
             - action_mean
         ) / action_std
-        loss = torch.nn.functional.mse_loss(action_prediction, target_actions)
-        if not bool(torch.isfinite(loss)):
+        with torch.no_grad():
+            delta_std = latent_delta.std(dim=0, unbiased=False).clamp_min(1e-6)
+            forward_target = latent_delta / delta_std
+        inverse_pair_loss = torch.nn.functional.mse_loss(
+            pair_action_head(torch.cat((current_flat, following_flat), dim=1)),
+            target_actions,
+        )
+        inverse_delta_loss = torch.nn.functional.mse_loss(
+            delta_action_head(latent_delta),
+            target_actions,
+        )
+        forward_delta_loss = torch.nn.functional.mse_loss(
+            forward_delta_head(torch.cat((current_flat, target_actions), dim=1)),
+            forward_target,
+        )
+        variance_loss, covariance_loss = _vicreg_loss(
+            torch.cat((current_latents, following_latents), dim=0),
+            variance_weight,
+            covariance_weight,
+        )
+        loss = (
+            inverse_pair_weight * inverse_pair_loss
+            + inverse_delta_weight * inverse_delta_loss
+            + forward_weight * forward_delta_loss
+            + variance_loss
+            + covariance_loss
+        )
+        step_components = {
+            "inverse_pair": inverse_pair_loss,
+            "inverse_delta": inverse_delta_loss,
+            "forward_delta": forward_delta_loss,
+            "variance": variance_loss,
+            "covariance": covariance_loss,
+            "total": loss,
+        }
+        if not all(bool(torch.isfinite(value)) for value in step_components.values()):
             raise FloatingPointError(
                 f"non-finite action-supervised pooler loss at step {step + 1}"
             )
@@ -445,7 +550,8 @@ def train_action_supervised_pooler(
         loss.backward()
         torch.nn.utils.clip_grad_norm_(parameters, grad_clip)
         optimizer.step()
-        losses.append(float(loss.detach().cpu()))
+        for name, value in step_components.items():
+            losses[name].append(float(value.detach().cpu()))
     pooler.to(device=resolved_device, dtype=checkpoint_dtype).eval()
     if not all(bool(torch.isfinite(parameter).all()) for parameter in parameters):
         raise FloatingPointError(
@@ -460,9 +566,24 @@ def train_action_supervised_pooler(
         "train_trajectories": train_trajectories,
         "calibration_trajectories_excluded": calibration_trajectories,
         "train_transitions": len(transition_indices),
-        "mean_action_mse": sum(losses) / len(losses),
-        "final_action_mse": losses[-1],
-        "objective": "inverse_dynamics_from_adjacent_pooled_latents",
+        "mean_action_mse": sum(losses["inverse_pair"]) / len(losses["inverse_pair"]),
+        "final_action_mse": losses["inverse_pair"][-1],
+        "mean_loss": sum(losses["total"]) / len(losses["total"]),
+        "final_loss": losses["total"][-1],
+        "mean_loss_components": {
+            name: sum(values) / len(values) for name, values in losses.items()
+        },
+        "final_loss_components": {name: values[-1] for name, values in losses.items()},
+        "objective_weights": {
+            "inverse_pair_weight": inverse_pair_weight,
+            "inverse_delta_weight": inverse_delta_weight,
+            "forward_weight": forward_weight,
+            "variance_weight": variance_weight,
+            "covariance_weight": covariance_weight,
+        },
+        "objective": (
+            "adjacent_inverse_plus_delta_inverse_plus_forward_delta_plus_vicreg"
+        ),
         "calibration_fraction": calibration_fraction,
         "split_seed": split_seed,
     }

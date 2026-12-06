@@ -192,6 +192,8 @@ class CacheValidationTests(unittest.TestCase):
                 cosine_weight=0.1,
                 inverse_dynamics_weight=0.0,
                 manifold_weight=1.0,
+                action_contrast_weight=0.5,
+                action_contrast_margin=0.25,
                 deterministic=False,
                 ensemble_size=1,
                 learning_rate=1e-3,
@@ -208,8 +210,12 @@ class CacheValidationTests(unittest.TestCase):
             )
             self.assertEqual(len(train_result["checkpoint_identity"]["sha256"]), 64)
             metadata = load_checkpoint(checkpoint_path)["metadata"]
-            self.assertEqual(metadata["loss_protocol"], "beta_weighted_gaussian_nll")
+            self.assertEqual(
+                metadata["loss_protocol"],
+                "beta_weighted_gaussian_nll+action_contrastive_margin",
+            )
             self.assertEqual(metadata["model_config"]["inverse_dynamics_weight"], 0.0)
+            self.assertEqual(metadata["model_config"]["action_contrast_weight"], 0.5)
             self.assertEqual(metadata["split"], "train")
             self.assertIn("sha256", metadata["cache_identity"])
 

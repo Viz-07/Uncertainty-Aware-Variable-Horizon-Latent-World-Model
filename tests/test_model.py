@@ -4,8 +4,14 @@ from dataclasses import replace
 import torch
 from torch import Tensor
 
-from worldmodels.config import ModelConfig
-from worldmodels.model import JumpPredictor, Prediction, jump_loss
+from worldmodels.config import ModelConfig, TrainingConfig
+from worldmodels.model import (
+    JumpPredictor,
+    Prediction,
+    corrupt_action_batch,
+    jump_loss,
+)
+from worldmodels.training import train_steps
 from worldmodels.uncertainty import ManifoldIndex
 
 
@@ -231,6 +237,49 @@ class JumpPredictorTests(unittest.TestCase):
         )
         with self.assertRaisesRegex(ValueError, "beta-nll"):
             jump_loss(prediction, self.batch, config)
+
+    def test_action_contrast_evaluates_corrupted_actions_and_trains_variance(self) -> None:
+        class CountingPredictor(JumpPredictor):
+            def __init__(self, config: ModelConfig) -> None:
+                super().__init__(config)
+                self.forward_calls = 0
+
+            def forward(self, *args, **kwargs):
+                self.forward_calls += 1
+                return super().forward(*args, **kwargs)
+
+        config = replace(
+            self.config,
+            cosine_weight=0.0,
+            inverse_dynamics_weight=0.0,
+            action_contrast_weight=1.0,
+            action_contrast_margin=2.0,
+        )
+        model = CountingPredictor(config)
+        optimizer = torch.optim.AdamW(model.parameters(), lr=1e-3)
+        metrics = train_steps(
+            model,
+            [self.batch],
+            optimizer,
+            TrainingConfig(batch_size=3, variance_warmup_steps=0, grad_clip=1.0),
+            "cpu",
+            num_steps=1,
+            action_contrast_seed=7,
+        )
+        self.assertEqual(model.forward_calls, 2)
+        self.assertGreaterEqual(metrics["action_contrast"], 0.0)
+        self.assertTrue(torch.isfinite(model.log_var_head.weight.grad).all())
+        self.assertGreater(float(model.log_var_head.weight.grad.abs().sum()), 0.0)
+
+    def test_corrupt_action_batch_preserves_invalid_positions(self) -> None:
+        generator = torch.Generator().manual_seed(19)
+        actions = torch.arange(2 * 4 * 3, dtype=torch.float32).reshape(2, 4, 3)
+        horizons = torch.tensor([2, 4])
+        mask = torch.arange(4).unsqueeze(0) < horizons.unsqueeze(1)
+        actions = torch.where(mask.unsqueeze(-1), actions, torch.full_like(actions, -99.0))
+        corrupted = corrupt_action_batch(actions, mask, horizons, generator)
+        self.assertTrue(torch.equal(corrupted[~mask], actions[~mask]))
+        self.assertFalse(torch.equal(corrupted[0, :2], actions[0, :2]))
 
     def test_manifold_drift_detects_off_manifold_states(self) -> None:
         reference = torch.randn(12, 4, 8)

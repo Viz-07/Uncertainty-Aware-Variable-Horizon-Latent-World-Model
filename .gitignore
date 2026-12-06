@@ -9,6 +9,7 @@ __pycache__/
 outputs/
 checkpoints/
 dist/
+colab_staging/
 *.egg-info/
 *.pt
 *.pth

@@ -192,7 +192,73 @@ class ActionSupervisedPoolerTests(unittest.TestCase):
                 for name, parameter in pooler.named_parameters()
             )
         )
-        self.assertEqual(report["objective"], "inverse_dynamics_from_adjacent_pooled_latents")
+        self.assertEqual(
+            report["objective"],
+            "adjacent_inverse_plus_delta_inverse_plus_forward_delta_plus_vicreg",
+        )
+        self.assertEqual(
+            set(report["mean_loss_components"]),
+            {
+                "inverse_pair",
+                "inverse_delta",
+                "forward_delta",
+                "variance",
+                "covariance",
+                "total",
+            },
+        )
+        self.assertTrue(
+            all(torch.isfinite(torch.tensor(value)) for value in report["mean_loss_components"].values())
+        )
+
+    def test_rank_regularization_requires_batch_at_least_two(self) -> None:
+        dataset = {
+            "observations": torch.zeros(4, 2, 2, 3, dtype=torch.uint8),
+            "actions": torch.randn(4, 2),
+            "terminals": torch.zeros(4, dtype=torch.bool),
+            "valids": torch.ones(4, dtype=torch.bool),
+        }
+        pooler = CrossAttentionPooler(latent_tokens=2, model_dim=4, heads=2, layers=1, input_dim=12)
+        with self.assertRaisesRegex(ValueError, "batch-size must be at least two"):
+            train_action_supervised_pooler(
+                TinyBackbone(),
+                pooler,
+                dataset,
+                trajectory_id_prefix="cube-train",
+                calibration_fraction=0.0,
+                split_seed=0,
+                steps=1,
+                batch_size=1,
+                learning_rate=1e-3,
+                grad_clip=1.0,
+                seed=0,
+                device="cpu",
+            )
+
+    def test_objective_weights_reject_nan(self) -> None:
+        dataset = {
+            "observations": torch.zeros(4, 2, 2, 3, dtype=torch.uint8),
+            "actions": torch.randn(4, 2),
+            "terminals": torch.zeros(4, dtype=torch.bool),
+            "valids": torch.ones(4, dtype=torch.bool),
+        }
+        pooler = CrossAttentionPooler(latent_tokens=2, model_dim=4, heads=2, layers=1, input_dim=12)
+        with self.assertRaisesRegex(ValueError, "objective weights"):
+            train_action_supervised_pooler(
+                TinyBackbone(),
+                pooler,
+                dataset,
+                trajectory_id_prefix="cube-train",
+                calibration_fraction=0.0,
+                split_seed=0,
+                steps=1,
+                batch_size=2,
+                learning_rate=1e-3,
+                grad_clip=1.0,
+                seed=0,
+                device="cpu",
+                covariance_weight=float("nan"),
+            )
 
     def test_float16_pooler_training_uses_float32_master_weights(self) -> None:
         generator = torch.Generator().manual_seed(11)

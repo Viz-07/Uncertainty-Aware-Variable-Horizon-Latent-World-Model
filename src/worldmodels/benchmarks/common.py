@@ -316,7 +316,7 @@ def build_transition_dataset_cache(
             max_trajectories=max_trajectories,
             skip_trajectories=skip_trajectories,
             trajectory_id_prefix=trajectory_id_prefix,
-            split=split,
+            split="" if calibration_fraction > 0.0 else split,
             cluster_id=cluster_id,
         ),
         cache_dir,

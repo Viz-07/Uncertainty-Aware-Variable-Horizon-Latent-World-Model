@@ -27,7 +27,7 @@ class ColabNotebookTests(unittest.TestCase):
         source = self.source("configuration")
         self.assertIn("drive.mount('/content/drive')", source)
         self.assertIn("ARTIFACT_RUN_NAME = PROJECT_REF.replace('/', '_')", source)
-        self.assertIn("'v0.1.0-canary-5'", source)
+        self.assertIn("'v0.1.0-canary-6'", source)
         self.assertIn(
             "CACHE_SHARD_SIZE = int(os.environ.get('WORLDMODELS_CACHE_SHARD_SIZE', '8'))",
             source,
@@ -38,6 +38,40 @@ class ColabNotebookTests(unittest.TestCase):
         source = self.source("run-variants")
         self.assertIn("'--shard-size', CACHE_SHARD_SIZE,", source)
         self.assertNotIn("'--shard-size', 64,", source)
+
+    def test_canary_trains_rank_regularized_pooler_and_contrastive_predictor(self):
+        config = self.source("configuration")
+        for declaration in (
+            "POOLER_VARIANCE_WEIGHT = ",
+            "POOLER_COVARIANCE_WEIGHT = ",
+            "ACTION_CONTRAST_WEIGHT = ",
+            "ACTION_CONTRAST_MARGIN = ",
+            "ENSEMBLE_SIZE = ",
+        ):
+            with self.subTest(declaration=declaration):
+                self.assertIn(declaration, config)
+
+        pooler = self.source("prepare-and-poolers")
+        for flag in (
+            "'--inverse-pair-weight'",
+            "'--inverse-delta-weight'",
+            "'--forward-weight'",
+            "'--pooler-variance-weight'",
+            "'--pooler-covariance-weight'",
+        ):
+            with self.subTest(flag=flag):
+                self.assertIn(flag, pooler)
+
+        predictor = self.source("run-variants")
+        for flag in (
+            "'--action-contrast-weight'",
+            "'--action-contrast-margin'",
+            "'--ensemble-size'",
+        ):
+            with self.subTest(flag=flag):
+                self.assertIn(flag, predictor)
+
+        self.assertIn("'pooler_training': pooler_metrics", self.source("summarize"))
 
     def test_install_creates_artifacts_after_checkout(self):
         source = self.source("install-tagged-checkout")

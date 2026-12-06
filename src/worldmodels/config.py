@@ -23,6 +23,8 @@ class ModelConfig:
     cosine_weight: float = 0.1
     inverse_dynamics_weight: float = 0.1
     manifold_weight: float = 1.0
+    action_contrast_weight: float = 0.0
+    action_contrast_margin: float = 0.1
     deterministic: bool = False
     ensemble_size: int = 1
 

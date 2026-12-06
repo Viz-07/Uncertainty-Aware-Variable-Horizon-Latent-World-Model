@@ -19,6 +19,50 @@ class Prediction:
     members: tuple[Prediction, ...] = ()
 
 
+def corrupt_action_batch(
+    actions: Tensor,
+    action_mask: Tensor,
+    horizons: Tensor,
+    generator: torch.Generator,
+) -> Tensor:
+    """Corrupt only valid action positions using the held-out diagnostics protocol."""
+    corrupted = actions.clone()
+    for batch_index, horizon_value in enumerate(horizons.tolist()):
+        horizon = int(horizon_value)
+        if horizon < 1:
+            continue
+        if horizon == 1 and action_mask[batch_index, 0]:
+            while True:
+                replacement = torch.randn(
+                    actions.shape[-1],
+                    dtype=actions.dtype,
+                    device=actions.device,
+                    generator=generator,
+                )
+                if not torch.equal(replacement, actions[batch_index, 0]):
+                    break
+            corrupted[batch_index, 0] = replacement
+        elif horizon > 1:
+            valid_indices = action_mask[batch_index, :horizon].nonzero(as_tuple=True)[0]
+            if valid_indices.numel() > 1:
+                identity = torch.arange(valid_indices.numel(), device=actions.device)
+                permutation = torch.randperm(
+                    valid_indices.numel(),
+                    device=actions.device,
+                    generator=generator,
+                )
+                while torch.equal(permutation, identity):
+                    permutation = torch.randperm(
+                        valid_indices.numel(),
+                        device=actions.device,
+                        generator=generator,
+                    )
+                corrupted[batch_index, valid_indices] = actions[
+                    batch_index, valid_indices[permutation]
+                ]
+    return torch.where(action_mask.unsqueeze(-1), corrupted, actions)
+
+
 class JumpPredictor(nn.Module):
     def __init__(self, config: ModelConfig) -> None:
         super().__init__()
