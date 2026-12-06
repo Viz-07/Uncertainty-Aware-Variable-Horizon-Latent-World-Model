@@ -119,6 +119,10 @@ class ReleaseTests(unittest.TestCase):
         manuscript = (first / "manuscript.md").read_text(encoding="utf-8")
         self.assertIn("scaffold, not a completed scientific manuscript", manuscript)
         self.assertIn("asserted by this compiler", manuscript)
+        self.assertIn("not claimable here", manuscript)
+        self.assertIn("arXiv:2606.21775", manuscript)
+        self.assertIn("arXiv:2604.03208", manuscript)
+        self.assertIn("## Limitations and reviewer risks", manuscript)
         self.assertTrue(verify_release(first)["passed"])
 
     def test_tables_include_all_metrics_and_escape_latex(self) -> None:

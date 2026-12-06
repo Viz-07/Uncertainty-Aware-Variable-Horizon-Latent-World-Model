@@ -605,15 +605,26 @@ asserted by this compiler.
 
 ## Contributions
 
-1. An uncertainty-aware adaptive-horizon latent world model is the proposed research direction.
-2. Variable-step action-conditioned prediction and dual uncertainty are proposed mechanisms.
-3. Claims must be narrowed to the evidence that is actually present and reproducible.
+Variable-step latent prediction and hierarchical latent subgoals are already published, so they
+are not claimable here. The claimable contributions are the ones the nearest prior work lacks:
+
+1. Uncertainty-triggered adaptive horizon truncation: the macro-step schedule downshifts while
+   cumulative predictive uncertainty stays below `tau_stop`, rather than at a fixed maximum
+   horizon (VLWM, arXiv:2606.21775) or at architecturally fixed strides (HWM, arXiv:2604.03208).
+2. A dual stopping signal: heteroscedastic β-NLL variance plus nearest-neighbour latent
+   manifold drift, evaluated against a cached latent index.
+3. A compute-matched evaluation of that mechanism on OGBench and Meta-World over a frozen
+   V-JEPA 2.1 backbone, including the horizon-collapse curve that motivates it.
+
+Claims must be narrowed to the evidence that is actually present and reproducible.
 
 ## Related work
 
-Cite VLWM and HWM as the nearest variable-step and hierarchical latent-planning prior work.
-Position the proposed contribution as the uncertainty-aware adaptive-horizon layer rather than
-variable-step prediction itself.
+Cite VLWM and HWM as the nearest variable-step and hierarchical latent-planning prior work, and
+The Planning Limits of Latent World Models (arXiv:2609.39235) as the diagnosis that motivates
+autonomous horizon selection. Position the contribution as the uncertainty-aware adaptive-horizon
+layer rather than variable-step prediction itself; the verified citation table and the reviewer
+risks it leaves open are recorded in `docs/related-work.md`.
 
 ## Method
 
@@ -630,6 +641,15 @@ synthetic tests, or partial caches to research results.
 ## Failure analysis
 
 Use `failure-analysis.md` and preserve environment-, seed-, and method-specific failures.
+
+## Limitations and reviewer risks
+
+State these even when the gates pass. The reported plannable-range collapse persists under
+perfect state prediction (arXiv:2609.39235), so the mechanism must be defended as keeping
+subgoals inside the plannable range rather than as a better dynamics model. An adaptive schedule
+has to beat the best tuned fixed schedule at matched compute, not the default one. Uncertainty
+discrimination metrics such as AUROC are intermediate; only closed-loop success at matched
+simulator steps is a planning result.
 
 ## Reproducibility
 
