@@ -8,6 +8,8 @@ Research code for chunk-conditioned variable-step latent prediction, heterosceda
 
 Software tests verify implementation behavior; they do not establish the research claims.
 
+Variable-step latent prediction is already published (VLWM, arXiv:2606.21775) and hierarchical latent subgoals are already published (HWM, arXiv:2604.03208). The claimable contribution here is the uncertainty-aware adaptive-horizon layer on top of them; the verified citations and reviewer risks are recorded in [related work and positioning](docs/related-work.md).
+
 ## Installation
 
 Python 3.11 or newer is required.
