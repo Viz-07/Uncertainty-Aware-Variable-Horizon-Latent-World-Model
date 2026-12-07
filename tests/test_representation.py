@@ -9,6 +9,7 @@ from worldmodels.cache import resolve_trajectory_split, save_trajectory_cache
 from worldmodels.data import Trajectory
 from worldmodels.encoder import CrossAttentionPooler
 from worldmodels.representation import (
+    evaluate_backbone_ceiling,
     evaluate_representation_cache,
     train_action_supervised_pooler,
 )
@@ -53,6 +54,57 @@ def action_trajectories() -> list[Trajectory]:
 
 
 class RepresentationDiagnosticTests(unittest.TestCase):
+    def test_ceiling_probe_reports_multiseed_raw_feature_metrics(self) -> None:
+        generator = torch.Generator().manual_seed(3)
+        episodes, length = 16, 8
+        observations = torch.randint(
+            0,
+            256,
+            (episodes * length, 2, 2, 3),
+            generator=generator,
+            dtype=torch.uint8,
+        )
+        actions = torch.randn(episodes * length, 2, generator=generator)
+        terminals = torch.zeros(episodes * length, dtype=torch.bool)
+        terminals[length - 1 :: length] = True
+        dataset = {
+            "observations": observations,
+            "actions": actions,
+            "terminals": terminals,
+            "next_observations": observations.clone(),
+        }
+        report = evaluate_backbone_ceiling(
+            TinyBackbone(),
+            dataset,
+            dataset,
+            trajectory_id_prefix="cube-train",
+            seeds=(0, 1),
+            max_trajectories=12,
+            trajectory_limit=3,
+            batch_size=4,
+            ridge_grid=(1.0,),
+        )
+
+        self.assertEqual(report["evidence_status"], "frozen_backbone_ceiling_probe")
+        self.assertEqual(len(report["per_seed"]), 2)
+        for name in (
+            "effective_rank_normalized",
+            "adjacent_frame_cosine",
+            "centered_adjacent_cosine",
+            "delta_norm_ratio",
+            "action_predictability_r2",
+            "delta_action_partial_r2",
+        ):
+            self.assertIn(name, report["aggregate"])
+            self.assertEqual(len(report["aggregate"][name]["values"]), 2)
+            self.assertTrue(
+                all(
+                    torch.isfinite(torch.tensor(value))
+                    for value in report["aggregate"][name]["values"]
+                )
+            )
+        self.assertEqual(report["protocol"]["pooling"], "mean_patch_tokens")
+
     def test_cache_diagnostics_are_leakage_free_and_action_sensitive(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             cache = Path(directory) / "cache"
@@ -107,9 +159,11 @@ class RepresentationDiagnosticTests(unittest.TestCase):
 
         self.assertEqual(report["train_cache"], str(train_cache.resolve()))
         self.assertEqual(report["cache"], str(test_cache.resolve()))
-        self.assertEqual(report["train_trajectories"], 8)
+        self.assertEqual(report["train_trajectories"], 6)
+        self.assertEqual(report["calibration_trajectories"], 2)
+        self.assertEqual(report["protocol"]["tuning_split_source"], "held_out_train_trajectories")
         self.assertEqual(report["eval_trajectories"], 2)
-        self.assertEqual(report["train_transitions"], 72)
+        self.assertEqual(report["train_transitions"], 54)
 
     def test_diagnostics_reject_missing_eval_split(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -204,8 +258,30 @@ class ActionSupervisedPoolerTests(unittest.TestCase):
                 "forward_delta",
                 "variance",
                 "covariance",
+            },
+        )
+        self.assertEqual(
+            set(report["mean_weighted_loss_components"]),
+            {
+                "inverse_pair",
+                "inverse_delta",
+                "forward_delta",
+                "variance",
+                "covariance",
                 "total",
             },
+        )
+        weighted = report["mean_weighted_loss_components"]
+        self.assertTrue(
+            abs(
+                weighted["total"]
+                - sum(
+                    value
+                    for name, value in weighted.items()
+                    if name != "total"
+                )
+            )
+            < 1e-5
         )
         self.assertTrue(
             all(torch.isfinite(torch.tensor(value)) for value in report["mean_loss_components"].values())

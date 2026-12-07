@@ -307,6 +307,7 @@ def jump_loss(
     return {
         "loss": total,
         "regression": regression_loss,
+        "regression_unweighted": 0.5 * squared_error.mean(),
         "cosine": cosine_loss,
         "inverse_dynamics": inverse_loss,
         "mean_variance": variance.mean().detach(),

@@ -17,7 +17,7 @@ class ModelConfig:
     action_layers: int = 2
     predictor_layers: int = 4
     dropout: float = 0.0
-    min_log_var: float = -6.0
+    min_log_var: float = -14.0
     max_log_var: float = 4.0
     beta_nll: float = 0.5
     cosine_weight: float = 0.1

@@ -113,13 +113,25 @@ class UncertaintyRegimeDiagnosticTests(unittest.TestCase):
         batch = self._batch([1])
         evaluate_uncertainty_regimes(self.model, [batch], "cpu", seed=17)
 
-        clean, corrupted, ood = self.model.calls
+        clean, corrupted, noised, negated, ood = self.model.calls
         self.assertFalse(torch.equal(clean["actions"], corrupted["actions"]))
         self.assertTrue(torch.equal(clean["action_mask"], corrupted["action_mask"]))
         self.assertTrue(
             torch.equal(clean["actions"][:, 1:], corrupted["actions"][:, 1:])
         )
         self.assertTrue(torch.equal(clean["actions"], ood["actions"]))
+        for variant in (noised, negated):
+            self.assertTrue(torch.equal(clean["action_mask"], variant["action_mask"]))
+            self.assertTrue(
+                torch.equal(clean["actions"][:, 1:], variant["actions"][:, 1:])
+            )
+        valid = clean["action_mask"].unsqueeze(-1).expand_as(clean["actions"])
+        self.assertTrue(
+            torch.allclose(clean["actions"][valid], -negated["actions"][valid])
+        )
+        self.assertTrue(
+            torch.equal(clean["actions"][~valid], negated["actions"][~valid])
+        )
 
     def test_longer_horizons_permute_valid_actions_and_preserve_mask_and_padding(
         self,
@@ -127,7 +139,7 @@ class UncertaintyRegimeDiagnosticTests(unittest.TestCase):
         batch = self._batch([2, 3, 4])
         evaluate_uncertainty_regimes(self.model, [batch], "cpu", seed=23)
 
-        clean, corrupted, _ = self.model.calls
+        clean, corrupted, _, _, _ = self.model.calls
         self.assertTrue(torch.equal(clean["action_mask"], corrupted["action_mask"]))
         for index, horizon in enumerate(batch["horizon"].tolist()):
             original_actions = clean["actions"][index, :horizon]
@@ -158,7 +170,7 @@ class UncertaintyRegimeDiagnosticTests(unittest.TestCase):
         for expected, actual in zip(first_calls, self.model.calls, strict=True):
             for name in expected:
                 self.assertTrue(torch.equal(expected[name], actual[name]))
-        self.assertFalse(torch.equal(first_calls[0]["z_t"], first_calls[2]["z_t"]))
+        self.assertFalse(torch.equal(first_calls[0]["z_t"], first_calls[4]["z_t"]))
 
         self.model.calls = []
         third = evaluate_uncertainty_regimes(self.model, [batch], "cpu", seed=124)
@@ -167,7 +179,7 @@ class UncertaintyRegimeDiagnosticTests(unittest.TestCase):
             torch.equal(first_calls[1]["actions"], self.model.calls[1]["actions"])
         )
         self.assertFalse(
-            torch.equal(first_calls[2]["z_t"], self.model.calls[2]["z_t"])
+            torch.equal(first_calls[4]["z_t"], self.model.calls[4]["z_t"])
         )
 
     def test_per_horizon_reports_cover_every_observed_horizon(self) -> None:
@@ -181,7 +193,13 @@ class UncertaintyRegimeDiagnosticTests(unittest.TestCase):
             self.assertEqual(metrics["count"], expected_count)
             self.assertEqual(
                 set(metrics["regimes"]),
-                {"in_distribution", "shuffled_actions", "ood_state"},
+                {
+                    "in_distribution",
+                    "shuffled_actions",
+                    "noised_actions",
+                    "negated_actions",
+                    "ood_state",
+                },
             )
             for regime in metrics["regimes"].values():
                 self.assertEqual(regime["count"], expected_count)

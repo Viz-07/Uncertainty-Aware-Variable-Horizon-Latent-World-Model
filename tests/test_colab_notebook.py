@@ -27,7 +27,7 @@ class ColabNotebookTests(unittest.TestCase):
         source = self.source("configuration")
         self.assertIn("drive.mount('/content/drive')", source)
         self.assertIn("ARTIFACT_RUN_NAME = PROJECT_REF.replace('/', '_')", source)
-        self.assertIn("'v0.1.0-canary-7'", source)
+        self.assertIn("'v0.1.0-canary-8'", source)
         self.assertIn(
             "CACHE_SHARD_SIZE = int(os.environ.get('WORLDMODELS_CACHE_SHARD_SIZE', '8'))",
             source,
@@ -63,7 +63,7 @@ class ColabNotebookTests(unittest.TestCase):
             with self.subTest(flag=flag):
                 self.assertIn(flag, pooler)
 
-        predictor = self.source("run-variants")
+        predictor = self.source("train-evaluate")
         for flag in (
             "'--action-contrast-weight'",
             "'--action-contrast-margin'",
@@ -73,6 +73,50 @@ class ColabNotebookTests(unittest.TestCase):
                 self.assertIn(flag, predictor)
 
         self.assertIn("'pooler_training': pooler_metrics", self.source("summarize"))
+
+    def test_v8_preregisters_ceiling_relative_gates_and_fresh_subset(self) -> None:
+        config = self.source("configuration")
+        self.assertIn("TRAJECTORY_SKIP = 32", config)
+        self.assertIn("CEILING_SEEDS = [8, 9, 10]", config)
+        self.assertIn("SEED = 8", config)
+
+        criteria = self.source("criteria")
+        for name in (
+            "'held_out_corruption_auroc_min'",
+            "'delta_action_partial_r2_absolute_floor'",
+            "'effective_rank_absolute_floor'",
+        ):
+            with self.subTest(name=name):
+                self.assertIn(name, criteria)
+        rules = self.source("criteria")
+        for name in (
+            "'rank_retention_min'",
+            "'partial_r2_retention_min'",
+            "'centered_cosine_margin'",
+            "'paired_wins_min'",
+        ):
+            with self.subTest(name=name):
+                self.assertIn(name, rules)
+
+        ceiling = self.source("ceiling-probe")
+        self.assertIn("'representation-ceiling'", ceiling)
+        self.assertIn("'--skip-trajectories', TRAJECTORY_SKIP", ceiling)
+
+        pooler = self.source("prepare-and-poolers")
+        self.assertIn("'--skip-trajectories', TRAJECTORY_SKIP", pooler)
+
+        variants = self.source("run-variants")
+        self.assertIn("'--skip-trajectories', TRAJECTORY_SKIP", variants)
+        self.assertIn("'--calibration-fraction', CALIBRATION_FRACTION", variants)
+
+        preflight = self.source("preflight")
+        self.assertIn("'paired_win_count'", preflight)
+        self.assertIn("'within_trajectory_std'", preflight)
+
+        summarize = self.source("summarize")
+        self.assertIn("'paired_probe_gate'", summarize)
+        self.assertIn("'held_out_corruption_auroc'", summarize)
+        self.assertIn("'resolved_thresholds'", summarize)
 
     def test_install_creates_artifacts_after_checkout(self):
         source = self.source("install-tagged-checkout")

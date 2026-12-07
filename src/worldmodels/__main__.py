@@ -208,6 +208,8 @@ def run_train_pooler(args: argparse.Namespace) -> dict[str, object]:
         raise ValueError("steps and batch-size must be positive")
     if args.max_trajectories is not None and args.max_trajectories < 1:
         raise ValueError("max-trajectories must be positive")
+    if getattr(args, "skip_trajectories", 0) < 0:
+        raise ValueError("skip-trajectories must be nonnegative")
     if not 0.0 <= args.calibration_fraction <= 1.0:
         raise ValueError("calibration-fraction must be in [0, 1]")
     random_output = Path(args.random_output)
@@ -266,6 +268,7 @@ def run_train_pooler(args: argparse.Namespace) -> dict[str, object]:
         seed=args.seed,
         device=device,
         max_trajectories=args.max_trajectories,
+        skip_trajectories=args.skip_trajectories,
         inverse_pair_weight=getattr(args, "inverse_pair_weight", 0.25),
         inverse_delta_weight=getattr(args, "inverse_delta_weight", 1.0),
         forward_weight=getattr(args, "forward_weight", 0.5),
@@ -283,6 +286,7 @@ def run_train_pooler(args: argparse.Namespace) -> dict[str, object]:
         "dataset_identity": _sweep_artifact_identity(dataset_root / "dataset.json"),
         "env": args.env,
         "max_trajectories": args.max_trajectories,
+        "skip_trajectories": getattr(args, "skip_trajectories", 0),
         "training": metrics,
     }
     save_checkpoint(supervised_output, pooler, metadata=supervised_metadata)
@@ -310,6 +314,10 @@ def run_representation_diagnostics(args: argparse.Namespace) -> dict[str, object
         raise ValueError("max-eval-transitions must be positive and ranking-batch-size at least two")
     if args.ridge <= 0.0:
         raise ValueError("ridge must be positive")
+    if not 0.0 <= args.calibration_fraction < 1.0:
+        raise ValueError("calibration-fraction must be in [0, 1)")
+    if any(value <= 0.0 for value in args.ridge_grid):
+        raise ValueError("ridge-grid values must be positive")
     device = _resolve_device(args.device)
     report = evaluate_representation_cache(
         args.cache,
@@ -318,6 +326,8 @@ def run_representation_diagnostics(args: argparse.Namespace) -> dict[str, object
         seed=args.seed,
         projection_dim=args.projection_dim,
         ridge=args.ridge,
+        ridge_grid=args.ridge_grid,
+        calibration_fraction=args.calibration_fraction,
         max_train_transitions=args.max_train_transitions,
         max_eval_transitions=args.max_eval_transitions,
         ranking_batch_size=args.ranking_batch_size,
@@ -325,6 +335,65 @@ def run_representation_diagnostics(args: argparse.Namespace) -> dict[str, object
     )
     report["cache_identity"] = _sweep_artifact_identity(args.cache)
     report["train_cache_identity"] = _sweep_artifact_identity(args.train_cache or args.cache)
+    _write_json_report(report, args.output)
+    return report
+
+
+def run_representation_ceiling(args: argparse.Namespace) -> dict[str, object]:
+    from .benchmarks.ogbench import load_ogbench_memmap_dataset
+    from .representation import evaluate_backbone_ceiling
+    from .vjepa import load_vjepa2_1_backbone
+
+    if args.max_trajectories < 2 or args.trajectory_limit < 2:
+        raise ValueError("ceiling probe requires at least two episodes per split")
+    if args.skip_trajectories < 0:
+        raise ValueError("skip-trajectories must be nonnegative")
+    if args.batch_size < 1 or not args.seeds:
+        raise ValueError("batch-size and seeds must be positive")
+    dtype_name = args.encoder_dtype.removeprefix("torch.")
+    encoder_dtypes = {
+        "float16": torch.float16,
+        "bfloat16": torch.bfloat16,
+        "float32": torch.float32,
+    }
+    if dtype_name not in encoder_dtypes:
+        raise ValueError("encoder-dtype must be float16, bfloat16, or float32")
+    set_seed(args.seeds[0])
+    device = _resolve_device(args.device)
+    dataset_root = Path(args.dataset_dir) / args.env
+    train_dataset = load_ogbench_memmap_dataset(dataset_root)
+    validation_dataset = load_ogbench_memmap_dataset(
+        Path(args.dataset_dir) / f"{args.env}-val"
+    )
+    backbone = load_vjepa2_1_backbone(
+        args.vjepa_model,
+        checkpoint=args.encoder_checkpoint,
+        repo_or_dir=args.vjepa_repo,
+        device=device,
+        dtype=encoder_dtypes[dtype_name],
+    )
+    report = evaluate_backbone_ceiling(
+        backbone,
+        train_dataset,
+        validation_dataset,
+        trajectory_id_prefix=f"{args.env}-train",
+        calibration_fraction=args.calibration_fraction,
+        split_seed=args.seed,
+        seeds=args.seeds,
+        max_trajectories=args.max_trajectories,
+        skip_trajectories=args.skip_trajectories,
+        trajectory_limit=args.trajectory_limit,
+        batch_size=args.batch_size,
+        ridge_grid=args.ridge_grid,
+        device=device,
+    )
+    report["env"] = args.env
+    report["encoder_checkpoint_identity"] = _sweep_artifact_identity(
+        args.encoder_checkpoint
+    )
+    report["dataset_identity"] = _sweep_artifact_identity(
+        dataset_root / "dataset.json"
+    )
     _write_json_report(report, args.output)
     return report
 
@@ -843,6 +912,8 @@ def run_validate(args: argparse.Namespace) -> dict[str, object]:
         not math.isfinite(args.stop_threshold) or args.stop_threshold < 0.0
     ):
         raise ValueError("stop-threshold must be finite and nonnegative")
+    if args.ood_noise_std < 0.0 or getattr(args, "action_noise_std", 1.0) < 0.0:
+        raise ValueError("noise standard deviations must be nonnegative")
     if args.stop_threshold is None and args.split != "calibration":
         raise ValueError("--stop-threshold is required outside the calibration split")
     set_seed(args.seed)
@@ -949,6 +1020,7 @@ def run_validate(args: argparse.Namespace) -> dict[str, object]:
             device,
             manifold_index=manifold_index,
             ood_noise_std=args.ood_noise_std,
+            action_noise_std=getattr(args, "action_noise_std", 1.0),
             threshold_quantile=args.threshold_quantile,
             stop_threshold=args.stop_threshold,
             seed=args.seed,
@@ -1011,6 +1083,8 @@ def run_cache_ogbench(args: argparse.Namespace) -> dict[str, object]:
         raise ValueError("batch-size and shard-size must be positive")
     if args.max_trajectories is not None and args.max_trajectories < 1:
         raise ValueError("max-trajectories must be positive")
+    if getattr(args, "skip_trajectories", 0) < 0:
+        raise ValueError("skip-trajectories must be nonnegative")
     if args.use_memmap_dataset and args.dataset_dir is None:
         raise ValueError("--dataset-dir is required with --use-memmap-dataset")
     if args.use_memmap_dataset and args.regular_dataset:
@@ -1150,14 +1224,21 @@ def run_cache_ogbench(args: argparse.Namespace) -> dict[str, object]:
                 compact_dataset=not args.regular_dataset,
                 dataset_dir=args.dataset_dir,
             )
+        skip_offset = getattr(args, "skip_trajectories", 0)
+        train_window_start = skip_offset + cached_trajectories[train_output]
+        train_window_stop = (
+            None
+            if args.max_trajectories is None
+            else skip_offset + args.max_trajectories
+        )
         train_manifest = build_ogbench_latent_cache(
             train_dataset,
             encoder,
             train_output,
             batch_size=args.batch_size,
             shard_size=args.shard_size,
-            max_trajectories=args.max_trajectories,
-            skip_trajectories=cached_trajectories[train_output],
+            max_trajectories=train_window_stop,
+            skip_trajectories=train_window_start,
             resume=resume,
             trajectory_id_prefix=f"{args.env}-train",
             split="train",
@@ -1194,6 +1275,7 @@ def run_cache_ogbench(args: argparse.Namespace) -> dict[str, object]:
         "batch_size": args.batch_size,
         "shard_size": args.shard_size,
         "max_trajectories": args.max_trajectories,
+        "skip_trajectories": getattr(args, "skip_trajectories", 0),
         "resume": resume,
         "memory_mapped_dataset": args.use_memmap_dataset,
         "dataset_dir": (
@@ -2809,6 +2891,7 @@ def main() -> None:
     train_pooler.add_argument("--pooler-variance-weight", type=float, default=4.0)
     train_pooler.add_argument("--pooler-covariance-weight", type=float, default=8.0)
     train_pooler.add_argument("--max-trajectories", type=int, default=32)
+    train_pooler.add_argument("--skip-trajectories", type=int, default=0)
     train_pooler.add_argument("--calibration-fraction", type=float, default=0.2)
     train_pooler.add_argument("--seed", type=int, default=0)
     train_pooler.add_argument("--device", default="auto")
@@ -2830,6 +2913,12 @@ def main() -> None:
     representation_diagnostics.add_argument("--projection-dim", type=int, default=256)
     representation_diagnostics.add_argument("--ridge", type=float, default=1.0)
     representation_diagnostics.add_argument(
+        "--ridge-grid", type=float, nargs="+", default=[0.1, 1.0, 10.0, 100.0]
+    )
+    representation_diagnostics.add_argument(
+        "--calibration-fraction", type=float, default=0.2
+    )
+    representation_diagnostics.add_argument(
         "--max-train-transitions", type=int, default=4096
     )
     representation_diagnostics.add_argument(
@@ -2841,6 +2930,30 @@ def main() -> None:
     representation_diagnostics.add_argument("--seed", type=int, default=0)
     representation_diagnostics.add_argument("--device", default="auto")
     representation_diagnostics.set_defaults(handler=run_representation_diagnostics)
+
+    representation_ceiling = subparsers.add_parser(
+        "representation-ceiling",
+        help="measure frozen-backbone feature ceilings for relative canary gates",
+    )
+    representation_ceiling.add_argument("--env", required=True)
+    representation_ceiling.add_argument("--dataset-dir", required=True)
+    representation_ceiling.add_argument("--encoder-checkpoint", required=True)
+    representation_ceiling.add_argument("--output")
+    representation_ceiling.add_argument("--vjepa-model", default="base")
+    representation_ceiling.add_argument("--vjepa-repo", default="facebookresearch/vjepa2")
+    representation_ceiling.add_argument("--encoder-dtype", default="float32")
+    representation_ceiling.add_argument("--seeds", type=int, nargs="+", default=[0, 1, 2])
+    representation_ceiling.add_argument("--seed", type=int, default=0)
+    representation_ceiling.add_argument("--max-trajectories", type=int, default=48)
+    representation_ceiling.add_argument("--skip-trajectories", type=int, default=0)
+    representation_ceiling.add_argument("--trajectory-limit", type=int, default=8)
+    representation_ceiling.add_argument("--batch-size", type=int, default=8)
+    representation_ceiling.add_argument(
+        "--ridge-grid", type=float, nargs="+", default=[0.1, 1.0, 10.0, 100.0]
+    )
+    representation_ceiling.add_argument("--calibration-fraction", type=float, default=0.2)
+    representation_ceiling.add_argument("--device", default="auto")
+    representation_ceiling.set_defaults(handler=run_representation_ceiling)
 
     train = subparsers.add_parser("train", help="train a predictor from a latent cache")
     train.add_argument("--cache", required=True, help="latent trajectory cache directory")
@@ -2860,7 +2973,7 @@ def main() -> None:
     train.add_argument("--action-layers", type=int, default=2)
     train.add_argument("--predictor-layers", type=int, default=4)
     train.add_argument("--dropout", type=float, default=0.0)
-    train.add_argument("--min-log-var", type=float, default=-6.0)
+    train.add_argument("--min-log-var", type=float, default=-14.0)
     train.add_argument("--max-log-var", type=float, default=4.0)
     train.add_argument("--beta-nll", type=float, default=0.5)
     train.add_argument("--cosine-weight", type=float, default=0.1)
@@ -2930,6 +3043,7 @@ def main() -> None:
         help="evaluate clean, randomly corrupted-action, and noisy-state regimes",
     )
     validate.add_argument("--ood-noise-std", type=float, default=1.0)
+    validate.add_argument("--action-noise-std", type=float, default=1.0)
     validate.add_argument("--seed", type=int, default=0)
     validate.add_argument("--device", default="auto")
     validate.set_defaults(handler=run_validate)
@@ -2970,6 +3084,7 @@ def main() -> None:
     cache_ogbench.add_argument("--batch-size", type=int, default=64)
     cache_ogbench.add_argument("--shard-size", type=int, default=64)
     cache_ogbench.add_argument("--max-trajectories", type=int)
+    cache_ogbench.add_argument("--skip-trajectories", type=int, default=0)
     cache_ogbench.add_argument("--calibration-fraction", type=float, default=0.1)
     cache_ogbench.add_argument(
         "--resume",

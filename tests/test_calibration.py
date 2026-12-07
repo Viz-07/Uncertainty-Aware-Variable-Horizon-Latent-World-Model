@@ -7,12 +7,15 @@ from torch import Tensor
 from worldmodels.calibration import (
     auroc,
     cluster_bootstrap_ci,
+    coverage_gap,
     expected_calibration_error,
     gaussian_nll,
     interval_coverage,
     pearson_correlation,
     reliability_bins,
+    reliability_diagnostics,
     select_stop_threshold,
+    variance_calibration_slope,
 )
 
 
@@ -181,6 +184,35 @@ class GaussianMetricTests(unittest.TestCase):
                 self.assertRaisesRegex(ValueError, "z_levels"),
             ):
                 interval_coverage(target, target, target, z_levels=levels)
+
+
+class ReliabilityDiagnosticTests(unittest.TestCase):
+    def test_coverage_gap_compares_empirical_and_nominal_coverage(self) -> None:
+        levels = (1.0, 1.644854, 1.959964)
+        nominal = torch.erf(torch.tensor(levels) / math.sqrt(2.0))
+        gaps = coverage_gap(nominal, levels)
+        self.assertTrue(torch.allclose(gaps, torch.zeros_like(gaps), atol=1e-6))
+        shifted = coverage_gap(nominal + 0.1, levels)
+        self.assertTrue(torch.allclose(shifted, torch.full_like(shifted, 0.1)))
+
+    def test_variance_calibration_slope_recovers_log_linear_relation(self) -> None:
+        generator = torch.Generator().manual_seed(5)
+        variance = torch.rand(256, generator=generator) + 0.1
+        squared_error = 3.0 * variance
+        self.assertAlmostEqual(
+            variance_calibration_slope(variance, squared_error), 1.0, places=5
+        )
+        self.assertAlmostEqual(
+            variance_calibration_slope(squared_error, variance), 1.0, places=5
+        )
+
+    def test_reliability_diagnostics_flags_single_bin_concentration(self) -> None:
+        variance = torch.full((64,), 0.25)
+        squared_error = torch.full((64,), 0.5)
+        diagnostics = reliability_diagnostics(variance, squared_error, n_bins=10)
+        self.assertAlmostEqual(diagnostics["modal_bin_fraction"], 1.0)
+        self.assertEqual(diagnostics["populated_bin_count"], 1)
+        self.assertAlmostEqual(diagnostics["max_overdispersion_ratio"], 0.5)
 
 
 class ClusterBootstrapTests(unittest.TestCase):

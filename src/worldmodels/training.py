@@ -30,9 +30,11 @@ def train_steps(
     totals = {
         "loss": 0.0,
         "regression": 0.0,
+        "regression_unweighted": 0.0,
         "cosine": 0.0,
         "inverse_dynamics": 0.0,
         "action_contrast": 0.0,
+        "mean_variance": 0.0,
     }
     generator = torch.Generator(device=torch.device(device)).manual_seed(
         action_contrast_seed

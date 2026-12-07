@@ -139,13 +139,22 @@ class CacheValidationTests(unittest.TestCase):
             ood_noise_std=2.0,
         )
         self.assertTrue(model.training)
-        self.assertEqual(report["sample_count"], 12)
+        self.assertEqual(report["sample_count"], 20)
         self.assertEqual(
             {name: values["count"] for name, values in report["regimes"].items()},
-            {"in_distribution": 4, "shuffled_actions": 4, "ood_state": 4},
+            {
+                "in_distribution": 4,
+                "shuffled_actions": 4,
+                "noised_actions": 4,
+                "negated_actions": 4,
+                "ood_state": 4,
+            },
         )
         for key in (
             "shuffled_action_detection_auroc",
+            "noised_action_detection_auroc",
+            "negated_action_detection_auroc",
+            "held_out_corruption_detection_auroc",
             "ood_state_detection_auroc",
             "combined_corruption_detection_auroc",
         ):

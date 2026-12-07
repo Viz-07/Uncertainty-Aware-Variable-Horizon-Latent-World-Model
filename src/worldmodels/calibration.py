@@ -165,6 +165,71 @@ def expected_calibration_error(
     return (weights * (bins["mean_variance"] - bins["mean_squared_error"]).abs()).sum()
 
 
+def coverage_gap(
+    coverage: Tensor,
+    z_levels: float | Sequence[float] | Tensor = (1.0, 1.644854, 1.959964),
+) -> Tensor:
+    """Return empirical interval coverage minus the nominal Gaussian coverage."""
+    levels = torch.as_tensor(
+        z_levels, dtype=coverage.dtype, device=coverage.device
+    )
+    if levels.ndim == 0:
+        levels = levels.reshape(1)
+    if coverage.ndim != 1 or coverage.shape != levels.shape:
+        raise ValueError("coverage must be one-dimensional and match z_levels")
+    nominal = torch.erf(levels / math.sqrt(2.0))
+    return coverage - nominal
+
+
+def variance_calibration_slope(
+    predicted_variance: Tensor,
+    squared_error: Tensor,
+) -> float:
+    """Log-space slope of MSE on predicted variance; one is calibrated."""
+    variance, error = _validate_matching_tensors(
+        predicted_variance,
+        squared_error,
+        names=("predicted_variance", "squared_error"),
+    )
+    variance = variance.flatten().clamp_min(0.0)
+    error = error.flatten().clamp_min(0.0)
+    scale = float(variance.median())
+    epsilon = max(scale * 1e-6, 1e-12)
+    log_variance = torch.log(variance + epsilon)
+    log_error = torch.log(error + epsilon)
+    centered_variance = log_variance - log_variance.mean()
+    centered_error = log_error - log_error.mean()
+    denominator = float(centered_variance.square().sum())
+    if denominator == 0.0:
+        return float("nan")
+    return float(
+        (centered_variance * centered_error).sum() / denominator
+    )
+
+
+def reliability_diagnostics(
+    predicted_variance: Tensor,
+    squared_error: Tensor,
+    n_bins: int = 10,
+) -> dict[str, float]:
+    """Summarize bin sparsity and over-dispersion beyond ECE."""
+    bins = reliability_bins(predicted_variance, squared_error, n_bins)
+    counts = bins["count"].float()
+    total = counts.sum().clamp_min(1.0)
+    modal_fraction = float(counts.max() / total)
+    populated = bins["count"] > 0
+    variance = bins["mean_variance"][populated]
+    error = bins["mean_squared_error"][populated]
+    overdispersion = variance / error.clamp_min(torch.finfo(error.dtype).tiny)
+    return {
+        "modal_bin_fraction": modal_fraction,
+        "populated_bin_count": int(populated.sum()),
+        "max_overdispersion_ratio": float(overdispersion.max())
+        if overdispersion.numel()
+        else float("nan"),
+    }
+
+
 def interval_coverage(
     target: Tensor,
     mu: Tensor,

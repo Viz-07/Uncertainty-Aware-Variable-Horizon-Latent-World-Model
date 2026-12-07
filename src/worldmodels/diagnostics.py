@@ -11,11 +11,14 @@ from torch.nn import functional as F
 from .calibration import (
     auroc,
     cluster_bootstrap_ci,
+    coverage_gap,
     expected_calibration_error,
     gaussian_nll,
     pearson_correlation,
     reliability_bins,
+    reliability_diagnostics,
     select_stop_threshold,
+    variance_calibration_slope,
 )
 from .model import JumpPredictor, corrupt_action_batch
 from .uncertainty import ManifoldIndex
@@ -149,16 +152,25 @@ def evaluate_uncertainty_regimes(
     *,
     manifold_index: ManifoldIndex | None = None,
     ood_noise_std: float = 1.0,
+    action_noise_std: float = 1.0,
     threshold_quantile: float = 0.85,
     stop_threshold: float | None = None,
     seed: int = 0,
 ) -> dict[str, object]:
     if ood_noise_std < 0:
         raise ValueError("ood-noise-std must be nonnegative")
+    if action_noise_std < 0:
+        raise ValueError("action-noise-std must be nonnegative")
     if not 0.0 <= threshold_quantile <= 1.0:
         raise ValueError("threshold-quantile must be in [0, 1]")
     generator = torch.Generator(device=torch.device(device)).manual_seed(seed)
-    names = ("in_distribution", "shuffled_actions", "ood_state")
+    names = (
+        "in_distribution",
+        "shuffled_actions",
+        "noised_actions",
+        "negated_actions",
+        "ood_state",
+    )
     metric_names = ("cosine", "l2", "uncertainty", "aleatoric", "drift", "inverse")
     values: dict[str, dict[str, list[Tensor]]] = {
         name: {metric: [] for metric in (*metric_names, "horizon")} for name in names
@@ -175,6 +187,16 @@ def evaluate_uncertainty_regimes(
             mask = batch["action_mask"]
             horizons = batch["horizon"]
             shuffled_actions = corrupt_action_batch(actions, mask, horizons, generator)
+            noised_actions = actions + action_noise_std * torch.randn(
+                actions.shape,
+                dtype=actions.dtype,
+                device=actions.device,
+                generator=generator,
+            )
+            noised_actions = torch.where(mask.unsqueeze(-1), noised_actions, actions)
+            negated_actions = torch.where(
+                mask.unsqueeze(-1), -actions, actions
+            )
             ood_noise = torch.randn(
                 batch["z_t"].shape,
                 dtype=batch["z_t"].dtype,
@@ -184,6 +206,8 @@ def evaluate_uncertainty_regimes(
             variants = {
                 "in_distribution": (batch["z_t"], actions),
                 "shuffled_actions": (batch["z_t"], shuffled_actions),
+                "noised_actions": (batch["z_t"], noised_actions),
+                "negated_actions": (batch["z_t"], negated_actions),
                 "ood_state": (batch["z_t"] + ood_noise_std * ood_noise, actions),
             }
             for name, (z_t, variant_actions) in variants.items():
@@ -240,11 +264,21 @@ def evaluate_uncertainty_regimes(
             "shuffled_action_detection_auroc": _detection_auroc(
                 horizon_regimes, ("shuffled_actions",)
             ),
+            "noised_action_detection_auroc": _detection_auroc(
+                horizon_regimes, ("noised_actions",)
+            ),
+            "negated_action_detection_auroc": _detection_auroc(
+                horizon_regimes, ("negated_actions",)
+            ),
+            "held_out_corruption_detection_auroc": _detection_auroc(
+                horizon_regimes, ("noised_actions", "negated_actions")
+            ),
             "ood_state_detection_auroc": _detection_auroc(
                 horizon_regimes, ("ood_state",)
             ),
             "combined_corruption_detection_auroc": _detection_auroc(
-                horizon_regimes, ("shuffled_actions", "ood_state")
+                horizon_regimes,
+                ("shuffled_actions", "noised_actions", "negated_actions", "ood_state"),
             ),
         }
     if stop_threshold is None:
@@ -262,15 +296,26 @@ def evaluate_uncertainty_regimes(
             int(regime["l2"].numel()) for regime in collected.values()
         ),
         "ood_noise_std": ood_noise_std,
+        "action_noise_std": action_noise_std,
         "corruption_seed": seed,
         "regimes": summary,
         "per_horizon": horizon_metrics,
         "shuffled_action_detection_auroc": _detection_auroc(
             collected, ("shuffled_actions",)
         ),
+        "noised_action_detection_auroc": _detection_auroc(
+            collected, ("noised_actions",)
+        ),
+        "negated_action_detection_auroc": _detection_auroc(
+            collected, ("negated_actions",)
+        ),
+        "held_out_corruption_detection_auroc": _detection_auroc(
+            collected, ("noised_actions", "negated_actions")
+        ),
         "ood_state_detection_auroc": _detection_auroc(collected, ("ood_state",)),
         "combined_corruption_detection_auroc": _detection_auroc(
-            collected, ("shuffled_actions", "ood_state")
+            collected,
+            ("shuffled_actions", "noised_actions", "negated_actions", "ood_state"),
         ),
         "stop_threshold": resolved_stop_threshold,
         "stop_threshold_source": stop_threshold_source,
@@ -319,6 +364,22 @@ def _calibration_report(
         squared_error,
         n_bins=min(10, max(1, predicted_variance.numel() // 5)),
     )
+    bin_count = min(10, max(1, predicted_variance.numel() // 5))
+    coverage_means = coverage.mean(dim=1)
+    gaps = coverage_gap(
+        coverage_means,
+        (1.0, 1.644854, 1.959964),
+    )
+    calibration_slope = variance_calibration_slope(
+        predicted_variance, squared_error
+    )
+    bin_diagnostics = reliability_diagnostics(
+        predicted_variance,
+        squared_error,
+        n_bins=bin_count,
+    )
+    if not math.isfinite(bin_diagnostics["max_overdispersion_ratio"]):
+        bin_diagnostics["max_overdispersion_ratio"] = None
 
     def bootstrap(values: Tensor) -> dict[str, float] | None:
         if torch.unique(cluster_codes).numel() < 2:
@@ -360,6 +421,18 @@ def _calibration_report(
             )
         ],
         "interval_coverage": coverage_values,
+        "coverage_gap": {
+            f"z_{z_level:.6f}": float(gap)
+            for z_level, gap in zip((1.0, 1.644854, 1.959964), gaps, strict=True)
+        },
+        "variance_calibration": {
+            "log_slope": calibration_slope
+            if math.isfinite(calibration_slope)
+            else None,
+            "median_predicted_variance": float(predicted_variance.median()),
+            "median_squared_error": float(squared_error.median()),
+        },
+        "reliability_diagnostics": bin_diagnostics,
         "confidence_intervals": {
             "gaussian_nll": bootstrap(nll),
             "mean_cosine": bootstrap(cosine),
