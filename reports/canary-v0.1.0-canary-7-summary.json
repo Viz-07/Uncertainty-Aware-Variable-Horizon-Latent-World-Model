@@ -1,0 +1,3176 @@
+{
+  "evidence_status": "smoke_only_canary",
+  "project_ref": "v0.1.0-canary-7",
+  "project_revision": "b135f19cae87f7f9f9b53d9ec8423b3cc7fad147",
+  "source_archive_sha256": null,
+  "artifact_run_name": "v0.1.0-canary-7",
+  "artifacts_path": "/content/drive/MyDrive/worldmodels-canary/repo/outputs/canary/v0.1.0-canary-7",
+  "runtime": {
+    "python": "3.13.16",
+    "executable": "/usr/bin/python3",
+    "torch": "2.14.1+cu130",
+    "cuda": "13.0",
+    "gpu": "Tesla T4",
+    "vscode_extension_runtime": false,
+    "staged_local": true
+  },
+  "env": "visual-cube-single-play-v0",
+  "seed": 0,
+  "max_trajectories": 32,
+  "pooler_training": {
+    "steps": 900,
+    "batch_size": 8,
+    "learning_rate": 0.0001,
+    "grad_clip": 1.0,
+    "seed": 0,
+    "train_trajectories": 25,
+    "calibration_trajectories_excluded": 7,
+    "train_transitions": 25000,
+    "mean_action_mse": 1.0696430881486998,
+    "final_action_mse": 0.34598109126091003,
+    "mean_loss": 5.848282488187154,
+    "final_loss": 4.913772106170654,
+    "mean_loss_components": {
+      "inverse_pair": 1.0696430881486998,
+      "inverse_delta": 1.0060465564992693,
+      "forward_delta": 1.1980409518877666,
+      "variance": 3.9578245735168456,
+      "covariance": 0.01798010620822121,
+      "total": 5.848282488187154
+    },
+    "final_loss_components": {
+      "inverse_pair": 0.34598109126091003,
+      "inverse_delta": 0.28447839617729187,
+      "forward_delta": 1.1520037651062012,
+      "variance": 3.9591426849365234,
+      "covariance": 0.007653690408915281,
+      "total": 4.913772106170654
+    },
+    "objective_weights": {
+      "inverse_pair_weight": 0.25,
+      "inverse_delta_weight": 1.0,
+      "forward_weight": 0.5,
+      "variance_weight": 4.0,
+      "covariance_weight": 8.0
+    },
+    "objective": "adjacent_inverse_plus_delta_inverse_plus_forward_delta_plus_vicreg",
+    "calibration_fraction": 0.2,
+    "split_seed": 0
+  },
+  "scaling_gates": {
+    "action_predictability_r2": true,
+    "action_predictability_gain_over_shuffled": true,
+    "counterfactual_action_sensitivity": false,
+    "effective_rank_normalized": false,
+    "adjacent_frame_cosine": false,
+    "shuffled_action_auroc": true
+  },
+  "ready_to_scale": false,
+  "acceptance_criteria": {
+    "scaling_gates": {
+      "action_predictability_r2_min": 0.05,
+      "action_predictability_gain_over_shuffled_min": 0.02,
+      "counterfactual_action_sensitivity_min": 0.01,
+      "effective_rank_normalized_min": 0.1,
+      "adjacent_frame_cosine_max": 0.999,
+      "shuffled_action_auroc_min": 0.55
+    },
+    "diagnostic_targets": {
+      "uncertainty_error_correlation_min": 0.2,
+      "direct_k16_improvement_min": 0.0
+    }
+  },
+  "pooler_comparison": {
+    "action_predictability_r2": {
+      "random": 0.2535479664802551,
+      "action_supervised": 0.23039120435714722,
+      "delta_supervised_minus_random": -0.02315676212310791
+    },
+    "action_predictability_gain_over_shuffled": {
+      "random": 0.7543630003929138,
+      "action_supervised": 0.7145882248878479,
+      "delta_supervised_minus_random": -0.03977477550506592
+    },
+    "counterfactual_action_sensitivity": {
+      "random": 0.002877770457416773,
+      "action_supervised": 0.007608843967318535,
+      "delta_supervised_minus_random": 0.004731073509901762
+    },
+    "effective_rank_normalized": {
+      "random": 0.04751299104342858,
+      "action_supervised": 0.041619893008222185,
+      "delta_supervised_minus_random": -0.005893098035206393
+    },
+    "adjacent_frame_cosine": {
+      "random": 0.9993431568145752,
+      "action_supervised": 0.9999837279319763,
+      "delta_supervised_minus_random": 0.000640571117401123
+    },
+    "next_state_top1": {
+      "random": 0.90283203125,
+      "action_supervised": 0.85693359375,
+      "delta_supervised_minus_random": -0.0458984375
+    }
+  },
+  "diagnostics": {
+    "uncertainty_error_correlation": 0.5352808833122253,
+    "uncertainty_error_correlation_target_met": true,
+    "direct_k16_improvement": -0.00011387802582316501,
+    "direct_k16_target_met": false,
+    "gaussian_nll": -2.011565923690796,
+    "expected_calibration_error": 0.0034761992283165455,
+    "interval_coverage": {
+      "z_1.000000": 0.998467206954956,
+      "z_1.644854": 0.9998581409454346,
+      "z_1.959964": 0.9999565482139587
+    }
+  },
+  "variants": {
+    "random": {
+      "representation": {
+        "cache": "/content/drive/.shortcut-targets-by-id/1-pRGWmlBPkGHDjsVrEctEJxoGmJcICki/worldmodels-canary/repo/outputs/canary/v0.1.0-canary-7/random/validation-cache",
+        "train_cache": "/content/drive/.shortcut-targets-by-id/1-pRGWmlBPkGHDjsVrEctEJxoGmJcICki/worldmodels-canary/repo/outputs/canary/v0.1.0-canary-7/random/train-cache",
+        "split": "test",
+        "train_trajectories": 25,
+        "eval_trajectories": 32,
+        "train_transitions": 4096,
+        "eval_transitions": 2048,
+        "adjacent_frame": {
+          "mean": 0.9993431568145752,
+          "count": 32000
+        },
+        "latent_variance": 0.005722346715629101,
+        "effective_rank": {
+          "mean_token_effective_rank": 18.244988560676575,
+          "normalized_by_latent_dim": 0.04751299104342858,
+          "per_token_effective_rank": [
+            18.223785400390625,
+            18.2451171875,
+            18.22483253479004,
+            18.25428581237793,
+            18.23158073425293,
+            18.242321014404297,
+            18.246919631958008,
+            18.269784927368164,
+            18.229564666748047,
+            18.24972915649414,
+            18.266231536865234,
+            18.239206314086914,
+            18.227703094482422,
+            18.26801300048828,
+            18.25181770324707,
+            18.248924255371094
+          ]
+        },
+        "action_predictability": {
+          "r2": 0.2535479664802551,
+          "shuffled_action_r2": -0.5008150339126587,
+          "counterfactual_sensitivity": 0.7543630003929138
+        },
+        "dynamics": {
+          "true_action_cosine": 0.8690717220306396,
+          "shuffled_action_cosine": 0.8661938905715942,
+          "counterfactual_action_sensitivity": 0.002877770457416773
+        },
+        "next_state_ranking": {
+          "count": 2048,
+          "top1": 0.90283203125,
+          "top5": 0.99755859375,
+          "mean_reciprocal_rank": 0.9453258514404297,
+          "mean_chance_top1": 0.0078125
+        },
+        "protocol": {
+          "seed": 0,
+          "projection_dim": 256,
+          "ridge": 1.0,
+          "max_train_transitions": 4096,
+          "max_eval_transitions": 2048,
+          "fit_split": "train"
+        },
+        "cache_identity": {
+          "kind": "cache_manifest",
+          "path": "/content/drive/.shortcut-targets-by-id/1-pRGWmlBPkGHDjsVrEctEJxoGmJcICki/worldmodels-canary/repo/outputs/canary/v0.1.0-canary-7/random/validation-cache/manifest.json",
+          "size": 4733,
+          "mtime_ns": 1796584511000000000,
+          "sha256": "72293084be25253de18ba1c2332d10b955f2a326b2ad93afa412a11a43e9f94d"
+        },
+        "train_cache_identity": {
+          "kind": "cache_manifest",
+          "path": "/content/drive/.shortcut-targets-by-id/1-pRGWmlBPkGHDjsVrEctEJxoGmJcICki/worldmodels-canary/repo/outputs/canary/v0.1.0-canary-7/random/train-cache/manifest.json",
+          "size": 4488,
+          "mtime_ns": 1796583254000000000,
+          "sha256": "6824c181471a62b3206c4da1591e7d50e79d8f4832044f6fcfa34c13b6bec408"
+        }
+      },
+      "calibration": {
+        "sample_count": 7000,
+        "mean_cosine": 0.9991374015808105,
+        "mean_l2": 3.289344549179077,
+        "mean_uncertainty": 0.003596713999286294,
+        "mean_inverse_rmse": 0.7230880856513977,
+        "uncertainty_error_correlation": 0.07032526284456253,
+        "divergence_auroc": 0.6971542216886755,
+        "divergence_l2_threshold": 3.816465377807617,
+        "stop_threshold": 0.003443250898271799,
+        "stop_threshold_source": "calibration_split_fit",
+        "calibration": {
+          "gaussian_nll": -1.694946050643921,
+          "expected_calibration_error": 0.0011739381588995457,
+          "reliability_bins": [
+            {
+              "lower": 0.0025219270028173923,
+              "upper": 0.026562297716736794,
+              "count": 6991,
+              "mean_variance": 0.002883290406316519,
+              "mean_squared_error": 0.0018114005215466022
+            },
+            {
+              "lower": 0.026562297716736794,
+              "upper": 0.05060267075896263,
+              "count": 4,
+              "mean_variance": 0.03474310413002968,
+              "mean_squared_error": 0.002112018410116434
+            },
+            {
+              "lower": 0.05060267075896263,
+              "upper": 0.07464303821325302,
+              "count": 1,
+              "mean_variance": 0.07030739635229111,
+              "mean_squared_error": 0.0030613623093813658
+            },
+            {
+              "lower": 0.07464303821325302,
+              "upper": 0.09868340939283371,
+              "count": 2,
+              "mean_variance": 0.08867283165454865,
+              "mean_squared_error": 0.0026500762905925512
+            },
+            {
+              "lower": 0.09868340939283371,
+              "upper": 0.122723788022995,
+              "count": 1,
+              "mean_variance": 0.11654452979564667,
+              "mean_squared_error": 0.002720428165048361
+            },
+            {
+              "lower": 0.122723788022995,
+              "upper": 0.14676415920257568,
+              "count": 0,
+              "mean_variance": 0.0,
+              "mean_squared_error": 0.0
+            },
+            {
+              "lower": 0.14676415920257568,
+              "upper": 0.17080453038215637,
+              "count": 0,
+              "mean_variance": 0.0,
+              "mean_squared_error": 0.0
+            },
+            {
+              "lower": 0.17080453038215637,
+              "upper": 0.19484490156173706,
+              "count": 0,
+              "mean_variance": 0.0,
+              "mean_squared_error": 0.0
+            },
+            {
+              "lower": 0.19484490156173706,
+              "upper": 0.21888527274131775,
+              "count": 0,
+              "mean_variance": 0.0,
+              "mean_squared_error": 0.0
+            },
+            {
+              "lower": 0.21888527274131775,
+              "upper": 0.24292564392089844,
+              "count": 1,
+              "mean_variance": 0.24292564392089844,
+              "mean_squared_error": 0.00258085154928267
+            }
+          ],
+          "interval_coverage": {
+            "z_1.000000": 0.7894008159637451,
+            "z_1.644854": 0.9531704187393188,
+            "z_1.959964": 0.9798396229743958
+          },
+          "confidence_intervals": {
+            "gaussian_nll": {
+              "lower": -1.7073360234498978,
+              "upper": -1.685161319375038
+            },
+            "mean_cosine": {
+              "lower": 0.9991091668605805,
+              "upper": 0.9991744980216026
+            },
+            "mean_l2": {
+              "lower": 3.2241236746311186,
+              "upper": 3.336739021539688
+            },
+            "coverage_z_1.000000": {
+              "lower": 0.7837679788470269,
+              "upper": 0.7977947264909744
+            },
+            "coverage_z_1.644854": {
+              "lower": 0.9503653958439827,
+              "upper": 0.9569848790764809
+            },
+            "coverage_z_1.959964": {
+              "lower": 0.978058759868145,
+              "upper": 0.9820383787155151
+            }
+          },
+          "bootstrap": {
+            "resamples": 200,
+            "confidence": 0.95,
+            "seed": 0,
+            "cluster_count": 7
+          }
+        },
+        "per_horizon": {
+          "1": {
+            "count": 1418,
+            "mean_cosine": 0.9992613662113088,
+            "mean_l2": 3.057183358329644,
+            "mean_uncertainty": 0.0032524637264174597,
+            "mean_iterated_cosine": 0.9992613509108217,
+            "mean_improvement": 0.0
+          },
+          "2": {
+            "count": 1403,
+            "mean_cosine": 0.9992143366902706,
+            "mean_l2": 3.151258118732096,
+            "mean_uncertainty": 0.0037119377285629745,
+            "mean_iterated_cosine": 0.9990990032745274,
+            "mean_improvement": 0.00011532058566277654
+          },
+          "4": {
+            "count": 1435,
+            "mean_cosine": 0.999162769816063,
+            "mean_l2": 3.2508946083148595,
+            "mean_uncertainty": 0.003718832011564995,
+            "mean_iterated_cosine": 0.9988948699073924,
+            "mean_improvement": 0.00026788665857879957
+          },
+          "8": {
+            "count": 1416,
+            "mean_cosine": 0.999085175873196,
+            "mean_l2": 3.392692322279774,
+            "mean_uncertainty": 0.0038838438235228555,
+            "mean_iterated_cosine": 0.9984415089343227,
+            "mean_improvement": 0.0006436517851500862
+          },
+          "16": {
+            "count": 1328,
+            "mean_cosine": 0.9989518732371101,
+            "mean_l2": 3.614476564598371,
+            "mean_uncertainty": 0.0034044494313126184,
+            "mean_iterated_cosine": 0.9977297782897949,
+            "mean_improvement": 0.0012220773531729917
+          }
+        },
+        "checkpoint": "/content/drive/.shortcut-targets-by-id/1-pRGWmlBPkGHDjsVrEctEJxoGmJcICki/worldmodels-canary/repo/outputs/canary/v0.1.0-canary-7/random/predictor.pt",
+        "checkpoint_identity": {
+          "kind": "file",
+          "path": "/content/drive/.shortcut-targets-by-id/1-pRGWmlBPkGHDjsVrEctEJxoGmJcICki/worldmodels-canary/repo/outputs/canary/v0.1.0-canary-7/random/predictor.pt",
+          "size": 84413693,
+          "mtime_ns": 1796584917000000000,
+          "sha256": "6a028abbca55882871621e12ddf001e7766acc2e291e5a229303445c9599f97a"
+        },
+        "checkpoint_metadata": {
+          "seed": 0,
+          "device": "cuda",
+          "train_steps": 6000,
+          "cache_path": "/content/drive/.shortcut-targets-by-id/1-pRGWmlBPkGHDjsVrEctEJxoGmJcICki/worldmodels-canary/repo/outputs/canary/v0.1.0-canary-7/random/train-cache",
+          "cache_identity": {
+            "kind": "cache_manifest",
+            "path": "/content/drive/.shortcut-targets-by-id/1-pRGWmlBPkGHDjsVrEctEJxoGmJcICki/worldmodels-canary/repo/outputs/canary/v0.1.0-canary-7/random/train-cache/manifest.json",
+            "size": 4488,
+            "mtime_ns": 1796583254000000000,
+            "sha256": "6824c181471a62b3206c4da1591e7d50e79d8f4832044f6fcfa34c13b6bec408"
+          },
+          "cache_manifest": {
+            "version": 2,
+            "num_shards": 4,
+            "num_trajectories": 32,
+            "latent_tokens": 16,
+            "latent_dim": 384,
+            "action_dim": 5,
+            "dtype": "torch.float16",
+            "shard_size": 8,
+            "trajectory_ids": [
+              "visual-cube-single-play-v0-train-00000000-00001001",
+              "visual-cube-single-play-v0-train-00001001-00002002",
+              "visual-cube-single-play-v0-train-00002002-00003003",
+              "visual-cube-single-play-v0-train-00003003-00004004",
+              "visual-cube-single-play-v0-train-00004004-00005005",
+              "visual-cube-single-play-v0-train-00005005-00006006",
+              "visual-cube-single-play-v0-train-00006006-00007007",
+              "visual-cube-single-play-v0-train-00007007-00008008",
+              "visual-cube-single-play-v0-train-00008008-00009009",
+              "visual-cube-single-play-v0-train-00009009-00010010",
+              "visual-cube-single-play-v0-train-00010010-00011011",
+              "visual-cube-single-play-v0-train-00011011-00012012",
+              "visual-cube-single-play-v0-train-00012012-00013013",
+              "visual-cube-single-play-v0-train-00013013-00014014",
+              "visual-cube-single-play-v0-train-00014014-00015015",
+              "visual-cube-single-play-v0-train-00015015-00016016",
+              "visual-cube-single-play-v0-train-00016016-00017017",
+              "visual-cube-single-play-v0-train-00017017-00018018",
+              "visual-cube-single-play-v0-train-00018018-00019019",
+              "visual-cube-single-play-v0-train-00019019-00020020",
+              "visual-cube-single-play-v0-train-00020020-00021021",
+              "visual-cube-single-play-v0-train-00021021-00022022",
+              "visual-cube-single-play-v0-train-00022022-00023023",
+              "visual-cube-single-play-v0-train-00023023-00024024",
+              "visual-cube-single-play-v0-train-00024024-00025025",
+              "visual-cube-single-play-v0-train-00025025-00026026",
+              "visual-cube-single-play-v0-train-00026026-00027027",
+              "visual-cube-single-play-v0-train-00027027-00028028",
+              "visual-cube-single-play-v0-train-00028028-00029029",
+              "visual-cube-single-play-v0-train-00029029-00030030",
+              "visual-cube-single-play-v0-train-00030030-00031031",
+              "visual-cube-single-play-v0-train-00031031-00032032"
+            ],
+            "splits": [
+              "train",
+              "train",
+              "calibration",
+              "train",
+              "train",
+              "train",
+              "train",
+              "train",
+              "train",
+              "train",
+              "train",
+              "train",
+              "calibration",
+              "train",
+              "train",
+              "train",
+              "train",
+              "calibration",
+              "calibration",
+              "train",
+              "train",
+              "train",
+              "calibration",
+              "train",
+              "train",
+              "train",
+              "calibration",
+              "train",
+              "calibration",
+              "train",
+              "train",
+              "train"
+            ],
+            "cluster_ids": [
+              "visual-cube-single-play-v0-train-00000000-00001001",
+              "visual-cube-single-play-v0-train-00001001-00002002",
+              "visual-cube-single-play-v0-train-00002002-00003003",
+              "visual-cube-single-play-v0-train-00003003-00004004",
+              "visual-cube-single-play-v0-train-00004004-00005005",
+              "visual-cube-single-play-v0-train-00005005-00006006",
+              "visual-cube-single-play-v0-train-00006006-00007007",
+              "visual-cube-single-play-v0-train-00007007-00008008",
+              "visual-cube-single-play-v0-train-00008008-00009009",
+              "visual-cube-single-play-v0-train-00009009-00010010",
+              "visual-cube-single-play-v0-train-00010010-00011011",
+              "visual-cube-single-play-v0-train-00011011-00012012",
+              "visual-cube-single-play-v0-train-00012012-00013013",
+              "visual-cube-single-play-v0-train-00013013-00014014",
+              "visual-cube-single-play-v0-train-00014014-00015015",
+              "visual-cube-single-play-v0-train-00015015-00016016",
+              "visual-cube-single-play-v0-train-00016016-00017017",
+              "visual-cube-single-play-v0-train-00017017-00018018",
+              "visual-cube-single-play-v0-train-00018018-00019019",
+              "visual-cube-single-play-v0-train-00019019-00020020",
+              "visual-cube-single-play-v0-train-00020020-00021021",
+              "visual-cube-single-play-v0-train-00021021-00022022",
+              "visual-cube-single-play-v0-train-00022022-00023023",
+              "visual-cube-single-play-v0-train-00023023-00024024",
+              "visual-cube-single-play-v0-train-00024024-00025025",
+              "visual-cube-single-play-v0-train-00025025-00026026",
+              "visual-cube-single-play-v0-train-00026026-00027027",
+              "visual-cube-single-play-v0-train-00027027-00028028",
+              "visual-cube-single-play-v0-train-00028028-00029029",
+              "visual-cube-single-play-v0-train-00029029-00030030",
+              "visual-cube-single-play-v0-train-00030030-00031031",
+              "visual-cube-single-play-v0-train-00031031-00032032"
+            ],
+            "default_split": "train",
+            "calibration_fraction": 0.2,
+            "split_seed": 0
+          },
+          "split": "train",
+          "split_trajectory_counts": {
+            "train": 25,
+            "calibration": 7,
+            "test": 0
+          },
+          "loss_protocol": "ensemble_beta_weighted_gaussian_nll+action_contrastive_margin",
+          "model_config": {
+            "latent_tokens": 16,
+            "latent_dim": 384,
+            "action_dim": 5,
+            "max_horizon": 16,
+            "model_dim": 256,
+            "action_heads": 4,
+            "action_layers": 2,
+            "predictor_layers": 2,
+            "dropout": 0.0,
+            "min_log_var": -6.0,
+            "max_log_var": 4.0,
+            "beta_nll": 0.5,
+            "cosine_weight": 0.1,
+            "inverse_dynamics_weight": 0.1,
+            "manifold_weight": 1.0,
+            "action_contrast_weight": 1.0,
+            "action_contrast_margin": 1.0,
+            "deterministic": false,
+            "ensemble_size": 3
+          },
+          "data_config": {
+            "horizons": [
+              1,
+              2,
+              4,
+              8,
+              16
+            ],
+            "max_horizon": 16
+          },
+          "training_config": {
+            "batch_size": 64,
+            "learning_rate": 0.0003,
+            "variance_warmup_steps": 10,
+            "grad_clip": 1.0
+          },
+          "num_workers": 0,
+          "torch_version": "2.14.1+cu130",
+          "metrics": {
+            "loss": -2.0245663320670526,
+            "regression": -2.4317810626914724,
+            "cosine": 0.001954435646533966,
+            "inverse_dynamics": 0.7240234795461098,
+            "action_contrast": 0.3346169385885199
+          }
+        },
+        "cache_path": "/content/drive/.shortcut-targets-by-id/1-pRGWmlBPkGHDjsVrEctEJxoGmJcICki/worldmodels-canary/repo/outputs/canary/v0.1.0-canary-7/random/train-cache",
+        "cache_identity": {
+          "kind": "cache_manifest",
+          "path": "/content/drive/.shortcut-targets-by-id/1-pRGWmlBPkGHDjsVrEctEJxoGmJcICki/worldmodels-canary/repo/outputs/canary/v0.1.0-canary-7/random/train-cache/manifest.json",
+          "size": 4488,
+          "mtime_ns": 1796583254000000000,
+          "sha256": "6824c181471a62b3206c4da1591e7d50e79d8f4832044f6fcfa34c13b6bec408"
+        },
+        "cache_manifest": {
+          "version": 2,
+          "num_shards": 4,
+          "num_trajectories": 32,
+          "latent_tokens": 16,
+          "latent_dim": 384,
+          "action_dim": 5,
+          "dtype": "torch.float16",
+          "shard_size": 8,
+          "trajectory_ids": [
+            "visual-cube-single-play-v0-train-00000000-00001001",
+            "visual-cube-single-play-v0-train-00001001-00002002",
+            "visual-cube-single-play-v0-train-00002002-00003003",
+            "visual-cube-single-play-v0-train-00003003-00004004",
+            "visual-cube-single-play-v0-train-00004004-00005005",
+            "visual-cube-single-play-v0-train-00005005-00006006",
+            "visual-cube-single-play-v0-train-00006006-00007007",
+            "visual-cube-single-play-v0-train-00007007-00008008",
+            "visual-cube-single-play-v0-train-00008008-00009009",
+            "visual-cube-single-play-v0-train-00009009-00010010",
+            "visual-cube-single-play-v0-train-00010010-00011011",
+            "visual-cube-single-play-v0-train-00011011-00012012",
+            "visual-cube-single-play-v0-train-00012012-00013013",
+            "visual-cube-single-play-v0-train-00013013-00014014",
+            "visual-cube-single-play-v0-train-00014014-00015015",
+            "visual-cube-single-play-v0-train-00015015-00016016",
+            "visual-cube-single-play-v0-train-00016016-00017017",
+            "visual-cube-single-play-v0-train-00017017-00018018",
+            "visual-cube-single-play-v0-train-00018018-00019019",
+            "visual-cube-single-play-v0-train-00019019-00020020",
+            "visual-cube-single-play-v0-train-00020020-00021021",
+            "visual-cube-single-play-v0-train-00021021-00022022",
+            "visual-cube-single-play-v0-train-00022022-00023023",
+            "visual-cube-single-play-v0-train-00023023-00024024",
+            "visual-cube-single-play-v0-train-00024024-00025025",
+            "visual-cube-single-play-v0-train-00025025-00026026",
+            "visual-cube-single-play-v0-train-00026026-00027027",
+            "visual-cube-single-play-v0-train-00027027-00028028",
+            "visual-cube-single-play-v0-train-00028028-00029029",
+            "visual-cube-single-play-v0-train-00029029-00030030",
+            "visual-cube-single-play-v0-train-00030030-00031031",
+            "visual-cube-single-play-v0-train-00031031-00032032"
+          ],
+          "splits": [
+            "train",
+            "train",
+            "calibration",
+            "train",
+            "train",
+            "train",
+            "train",
+            "train",
+            "train",
+            "train",
+            "train",
+            "train",
+            "calibration",
+            "train",
+            "train",
+            "train",
+            "train",
+            "calibration",
+            "calibration",
+            "train",
+            "train",
+            "train",
+            "calibration",
+            "train",
+            "train",
+            "train",
+            "calibration",
+            "train",
+            "calibration",
+            "train",
+            "train",
+            "train"
+          ],
+          "cluster_ids": [
+            "visual-cube-single-play-v0-train-00000000-00001001",
+            "visual-cube-single-play-v0-train-00001001-00002002",
+            "visual-cube-single-play-v0-train-00002002-00003003",
+            "visual-cube-single-play-v0-train-00003003-00004004",
+            "visual-cube-single-play-v0-train-00004004-00005005",
+            "visual-cube-single-play-v0-train-00005005-00006006",
+            "visual-cube-single-play-v0-train-00006006-00007007",
+            "visual-cube-single-play-v0-train-00007007-00008008",
+            "visual-cube-single-play-v0-train-00008008-00009009",
+            "visual-cube-single-play-v0-train-00009009-00010010",
+            "visual-cube-single-play-v0-train-00010010-00011011",
+            "visual-cube-single-play-v0-train-00011011-00012012",
+            "visual-cube-single-play-v0-train-00012012-00013013",
+            "visual-cube-single-play-v0-train-00013013-00014014",
+            "visual-cube-single-play-v0-train-00014014-00015015",
+            "visual-cube-single-play-v0-train-00015015-00016016",
+            "visual-cube-single-play-v0-train-00016016-00017017",
+            "visual-cube-single-play-v0-train-00017017-00018018",
+            "visual-cube-single-play-v0-train-00018018-00019019",
+            "visual-cube-single-play-v0-train-00019019-00020020",
+            "visual-cube-single-play-v0-train-00020020-00021021",
+            "visual-cube-single-play-v0-train-00021021-00022022",
+            "visual-cube-single-play-v0-train-00022022-00023023",
+            "visual-cube-single-play-v0-train-00023023-00024024",
+            "visual-cube-single-play-v0-train-00024024-00025025",
+            "visual-cube-single-play-v0-train-00025025-00026026",
+            "visual-cube-single-play-v0-train-00026026-00027027",
+            "visual-cube-single-play-v0-train-00027027-00028028",
+            "visual-cube-single-play-v0-train-00028028-00029029",
+            "visual-cube-single-play-v0-train-00029029-00030030",
+            "visual-cube-single-play-v0-train-00030030-00031031",
+            "visual-cube-single-play-v0-train-00031031-00032032"
+          ],
+          "default_split": "train",
+          "calibration_fraction": 0.2,
+          "split_seed": 0
+        },
+        "split": "calibration",
+        "split_trajectory_counts": {
+          "train": 25,
+          "calibration": 7,
+          "test": 0
+        },
+        "reference_cache": "/content/drive/.shortcut-targets-by-id/1-pRGWmlBPkGHDjsVrEctEJxoGmJcICki/worldmodels-canary/repo/outputs/canary/v0.1.0-canary-7/random/train-cache",
+        "use_manifold": true,
+        "threshold_quantile": 0.85,
+        "divergence_quantile": 0.85,
+        "uncertainty_regimes": {
+          "sample_count": 21000,
+          "ood_noise_std": 1.0,
+          "corruption_seed": 0,
+          "regimes": {
+            "in_distribution": {
+              "count": 7000,
+              "mean_cosine": 0.9991374015808105,
+              "mean_l2": 3.289344549179077,
+              "mean_uncertainty": 0.003596713999286294,
+              "mean_aleatoric_variance": 0.0029861722141504288,
+              "mean_manifold_drift": 0.0006105414358898997,
+              "mean_inverse_rmse": 0.7230880856513977,
+              "uncertainty_error_correlation": 0.07032526284456253
+            },
+            "shuffled_actions": {
+              "count": 7000,
+              "mean_cosine": 0.9978022575378418,
+              "mean_l2": 5.21346378326416,
+              "mean_uncertainty": 0.0948488786816597,
+              "mean_aleatoric_variance": 0.09322669357061386,
+              "mean_manifold_drift": 0.0016221704427152872,
+              "mean_inverse_rmse": 0.9925593137741089,
+              "uncertainty_error_correlation": 0.7669775485992432
+            },
+            "ood_state": {
+              "count": 7000,
+              "mean_cosine": 0.9798580408096313,
+              "mean_l2": 16.262697219848633,
+              "mean_uncertainty": 0.04750767722725868,
+              "mean_aleatoric_variance": 0.03209163248538971,
+              "mean_manifold_drift": 0.015416043810546398,
+              "mean_inverse_rmse": 0.8167645931243896,
+              "uncertainty_error_correlation": 0.4722762107849121
+            }
+          },
+          "per_horizon": {
+            "1": {
+              "count": 1418,
+              "regimes": {
+                "in_distribution": {
+                  "count": 1418,
+                  "mean_cosine": 0.9992613196372986,
+                  "mean_l2": 3.057183265686035,
+                  "mean_uncertainty": 0.003252463648095727,
+                  "mean_aleatoric_variance": 0.0026606034953147173,
+                  "mean_manifold_drift": 0.0005918600945733488,
+                  "mean_inverse_rmse": 0.766324520111084,
+                  "uncertainty_error_correlation": 0.19889238476753235
+                },
+                "shuffled_actions": {
+                  "count": 1418,
+                  "mean_cosine": 0.9970164895057678,
+                  "mean_l2": 6.524624824523926,
+                  "mean_uncertainty": 0.0930655375123024,
+                  "mean_aleatoric_variance": 0.09051118791103363,
+                  "mean_manifold_drift": 0.002554343780502677,
+                  "mean_inverse_rmse": 2.0353477001190186,
+                  "uncertainty_error_correlation": 0.8416249752044678
+                },
+                "ood_state": {
+                  "count": 1418,
+                  "mean_cosine": 0.980067789554596,
+                  "mean_l2": 16.177648544311523,
+                  "mean_uncertainty": 0.047548044472932816,
+                  "mean_aleatoric_variance": 0.03208810091018677,
+                  "mean_manifold_drift": 0.015459948219358921,
+                  "mean_inverse_rmse": 0.8540065884590149,
+                  "uncertainty_error_correlation": 0.6485822200775146
+                }
+              },
+              "shuffled_action_detection_auroc": 0.9752054483857556,
+              "ood_state_detection_auroc": 1.0,
+              "combined_corruption_detection_auroc": 0.9876027241928778
+            },
+            "2": {
+              "count": 1403,
+              "regimes": {
+                "in_distribution": {
+                  "count": 1403,
+                  "mean_cosine": 0.9992143511772156,
+                  "mean_l2": 3.1512582302093506,
+                  "mean_uncertainty": 0.0037119376938790083,
+                  "mean_aleatoric_variance": 0.0031132677104324102,
+                  "mean_manifold_drift": 0.0005986702162772417,
+                  "mean_inverse_rmse": 0.7121774554252625,
+                  "uncertainty_error_correlation": 0.1348237544298172
+                },
+                "shuffled_actions": {
+                  "count": 1403,
+                  "mean_cosine": 0.9991739392280579,
+                  "mean_l2": 3.240854263305664,
+                  "mean_uncertainty": 0.0065194605849683285,
+                  "mean_aleatoric_variance": 0.0058958507142961025,
+                  "mean_manifold_drift": 0.0006236099870875478,
+                  "mean_inverse_rmse": 0.700804591178894,
+                  "uncertainty_error_correlation": 0.4387066662311554
+                },
+                "ood_state": {
+                  "count": 1403,
+                  "mean_cosine": 0.9800906181335449,
+                  "mean_l2": 16.18093490600586,
+                  "mean_uncertainty": 0.047687314450740814,
+                  "mean_aleatoric_variance": 0.03227981552481651,
+                  "mean_manifold_drift": 0.015407499857246876,
+                  "mean_inverse_rmse": 0.8144065737724304,
+                  "uncertainty_error_correlation": 0.6344154477119446
+                }
+              },
+              "shuffled_action_detection_auroc": 0.7365237610679488,
+              "ood_state_detection_auroc": 1.0,
+              "combined_corruption_detection_auroc": 0.8682618805339744
+            },
+            "4": {
+              "count": 1435,
+              "regimes": {
+                "in_distribution": {
+                  "count": 1435,
+                  "mean_cosine": 0.9991627931594849,
+                  "mean_l2": 3.250894546508789,
+                  "mean_uncertainty": 0.003718832042068243,
+                  "mean_aleatoric_variance": 0.003105451352894306,
+                  "mean_manifold_drift": 0.0006133807473815978,
+                  "mean_inverse_rmse": 0.6776406168937683,
+                  "uncertainty_error_correlation": 0.12856623530387878
+                },
+                "shuffled_actions": {
+                  "count": 1435,
+                  "mean_cosine": 0.9989740252494812,
+                  "mean_l2": 3.5858867168426514,
+                  "mean_uncertainty": 0.023566149175167084,
+                  "mean_aleatoric_variance": 0.02282012440264225,
+                  "mean_manifold_drift": 0.0007460232591256499,
+                  "mean_inverse_rmse": 0.6705772280693054,
+                  "uncertainty_error_correlation": 0.7430667877197266
+                },
+                "ood_state": {
+                  "count": 1435,
+                  "mean_cosine": 0.9799595475196838,
+                  "mean_l2": 16.213483810424805,
+                  "mean_uncertainty": 0.04762118682265282,
+                  "mean_aleatoric_variance": 0.03217815235257149,
+                  "mean_manifold_drift": 0.015443037264049053,
+                  "mean_inverse_rmse": 0.7967167496681213,
+                  "uncertainty_error_correlation": 0.5482703447341919
+                }
+              },
+              "shuffled_action_detection_auroc": 0.8068457793587394,
+              "ood_state_detection_auroc": 0.9993031358885017,
+              "combined_corruption_detection_auroc": 0.9030744576236205
+            },
+            "8": {
+              "count": 1416,
+              "regimes": {
+                "in_distribution": {
+                  "count": 1416,
+                  "mean_cosine": 0.9990852475166321,
+                  "mean_l2": 3.3926923274993896,
+                  "mean_uncertainty": 0.0038838437758386135,
+                  "mean_aleatoric_variance": 0.0032646635081619024,
+                  "mean_manifold_drift": 0.0006191803840920329,
+                  "mean_inverse_rmse": 0.6854712963104248,
+                  "uncertainty_error_correlation": 0.07204744964838028
+                },
+                "shuffled_actions": {
+                  "count": 1416,
+                  "mean_cosine": 0.9979991912841797,
+                  "mean_l2": 5.047705173492432,
+                  "mean_uncertainty": 0.13068531453609467,
+                  "mean_aleatoric_variance": 0.12925876677036285,
+                  "mean_manifold_drift": 0.0014265661593526602,
+                  "mean_inverse_rmse": 0.7028864026069641,
+                  "uncertainty_error_correlation": 0.7528768181800842
+                },
+                "ood_state": {
+                  "count": 1416,
+                  "mean_cosine": 0.9796684980392456,
+                  "mean_l2": 16.339298248291016,
+                  "mean_uncertainty": 0.047527141869068146,
+                  "mean_aleatoric_variance": 0.032082799822092056,
+                  "mean_manifold_drift": 0.015444341115653515,
+                  "mean_inverse_rmse": 0.7800242900848389,
+                  "uncertainty_error_correlation": 0.30489784479141235
+                }
+              },
+              "shuffled_action_detection_auroc": 0.9641022495132305,
+              "ood_state_detection_auroc": 0.9978828521497654,
+              "combined_corruption_detection_auroc": 0.980992550831498
+            },
+            "16": {
+              "count": 1328,
+              "regimes": {
+                "in_distribution": {
+                  "count": 1328,
+                  "mean_cosine": 0.9989519119262695,
+                  "mean_l2": 3.6144766807556152,
+                  "mean_uncertainty": 0.0034044496715068817,
+                  "mean_aleatoric_variance": 0.0027736981865018606,
+                  "mean_manifold_drift": 0.0006307511357590556,
+                  "mean_inverse_rmse": 0.7776670455932617,
+                  "uncertainty_error_correlation": 0.07102816551923752
+                },
+                "shuffled_actions": {
+                  "count": 1328,
+                  "mean_cosine": 0.9957160353660583,
+                  "mean_l2": 7.832912445068359,
+                  "mean_uncertainty": 0.2288859337568283,
+                  "mean_aleatoric_variance": 0.22604884207248688,
+                  "mean_manifold_drift": 0.0028370837680995464,
+                  "mean_inverse_rmse": 0.8441244959831238,
+                  "uncertainty_error_correlation": 0.5512164235115051
+                },
+                "ood_state": {
+                  "count": 1328,
+                  "mean_cosine": 0.9794808626174927,
+                  "mean_l2": 16.411388397216797,
+                  "mean_uncertainty": 0.04713137075304985,
+                  "mean_aleatoric_variance": 0.03181251883506775,
+                  "mean_manifold_drift": 0.015318850055336952,
+                  "mean_inverse_rmse": 0.8403279781341553,
+                  "uncertainty_error_correlation": 0.5175533890724182
+                }
+              },
+              "shuffled_action_detection_auroc": 0.9995049853026564,
+              "ood_state_detection_auroc": 0.9986793937799391,
+              "combined_corruption_detection_auroc": 0.9990921895412977
+            }
+          },
+          "shuffled_action_detection_auroc": 0.8996898775510204,
+          "ood_state_detection_auroc": 0.9991857142857142,
+          "combined_corruption_detection_auroc": 0.9494377959183673,
+          "stop_threshold": 0.003443250898271799,
+          "stop_threshold_source": "calibration_split_fit"
+        }
+      },
+      "test": {
+        "sample_count": 32000,
+        "mean_cosine": 0.9991605877876282,
+        "mean_l2": 3.252878427505493,
+        "mean_uncertainty": 0.0035387908574193716,
+        "mean_inverse_rmse": 0.712104856967926,
+        "uncertainty_error_correlation": 0.08594390004873276,
+        "divergence_auroc": 0.6811683210784314,
+        "divergence_l2_threshold": 3.756216049194336,
+        "stop_threshold": 0.003443250898271799,
+        "stop_threshold_source": "fixed_calibration",
+        "calibration": {
+          "gaussian_nll": -1.7020063400268555,
+          "expected_calibration_error": 0.0011639564763754606,
+          "reliability_bins": [
+            {
+              "lower": 0.002520341658964753,
+              "upper": 0.01797645539045334,
+              "count": 31972,
+              "mean_variance": 0.002901611616834998,
+              "mean_squared_error": 0.0017668441869318485
+            },
+            {
+              "lower": 0.01797645539045334,
+              "upper": 0.03343256935477257,
+              "count": 21,
+              "mean_variance": 0.02395201288163662,
+              "mean_squared_error": 0.0022465717047452927
+            },
+            {
+              "lower": 0.03343256935477257,
+              "upper": 0.0488886795938015,
+              "count": 3,
+              "mean_variance": 0.04073437675833702,
+              "mean_squared_error": 0.0019796418491750956
+            },
+            {
+              "lower": 0.0488886795938015,
+              "upper": 0.06434479355812073,
+              "count": 1,
+              "mean_variance": 0.05216912552714348,
+              "mean_squared_error": 0.002311910502612591
+            },
+            {
+              "lower": 0.06434479355812073,
+              "upper": 0.07980090379714966,
+              "count": 0,
+              "mean_variance": 0.0,
+              "mean_squared_error": 0.0
+            },
+            {
+              "lower": 0.07980090379714966,
+              "upper": 0.09525701403617859,
+              "count": 1,
+              "mean_variance": 0.09269081056118011,
+              "mean_squared_error": 0.0027601211331784725
+            },
+            {
+              "lower": 0.09525701403617859,
+              "upper": 0.11071313172578812,
+              "count": 1,
+              "mean_variance": 0.10254862159490585,
+              "mean_squared_error": 0.0035078709479421377
+            },
+            {
+              "lower": 0.11071313172578812,
+              "upper": 0.12616924941539764,
+              "count": 0,
+              "mean_variance": 0.0,
+              "mean_squared_error": 0.0
+            },
+            {
+              "lower": 0.12616924941539764,
+              "upper": 0.14162535965442657,
+              "count": 0,
+              "mean_variance": 0.0,
+              "mean_squared_error": 0.0
+            },
+            {
+              "lower": 0.14162535965442657,
+              "upper": 0.1570814698934555,
+              "count": 1,
+              "mean_variance": 0.1570814698934555,
+              "mean_squared_error": 0.0021656861063092947
+            }
+          ],
+          "interval_coverage": {
+            "z_1.000000": 0.7946105599403381,
+            "z_1.644854": 0.9556395411491394,
+            "z_1.959964": 0.9811868071556091
+          },
+          "confidence_intervals": {
+            "gaussian_nll": {
+              "lower": -1.7065978050231934,
+              "upper": -1.6969479650259018
+            },
+            "mean_cosine": {
+              "lower": 0.9991463929414749,
+              "upper": 0.9991731107234955
+            },
+            "mean_l2": {
+              "lower": 3.2313932120800017,
+              "upper": 3.2764993786811827
+            },
+            "coverage_z_1.000000": {
+              "lower": 0.7917924806475639,
+              "upper": 0.7972706094384193
+            },
+            "coverage_z_1.644854": {
+              "lower": 0.9542661935091019,
+              "upper": 0.9569421336054802
+            },
+            "coverage_z_1.959964": {
+              "lower": 0.9803056374192238,
+              "upper": 0.9819417893886566
+            }
+          },
+          "bootstrap": {
+            "resamples": 200,
+            "confidence": 0.95,
+            "seed": 0,
+            "cluster_count": 32
+          }
+        },
+        "per_horizon": {
+          "1": {
+            "count": 6504,
+            "mean_cosine": 0.9992766912298009,
+            "mean_l2": 3.029874832354495,
+            "mean_uncertainty": 0.003249266683605132,
+            "mean_iterated_cosine": 0.9992766775933138,
+            "mean_improvement": 0.0
+          },
+          "2": {
+            "count": 6349,
+            "mean_cosine": 0.9992339221449945,
+            "mean_l2": 3.1163745046243982,
+            "mean_uncertainty": 0.003758865605051378,
+            "mean_iterated_cosine": 0.9991199047025836,
+            "mean_improvement": 0.0001140031538191396
+          },
+          "4": {
+            "count": 6501,
+            "mean_cosine": 0.9991739549245895,
+            "mean_l2": 3.232646542885655,
+            "mean_uncertainty": 0.0037177232490003525,
+            "mean_iterated_cosine": 0.9988822685427123,
+            "mean_improvement": 0.00029167124462611783
+          },
+          "8": {
+            "count": 6449,
+            "mean_cosine": 0.9991099339323388,
+            "mean_l2": 3.355035918205168,
+            "mean_uncertainty": 0.0036381346840846976,
+            "mean_iterated_cosine": 0.9984827578890358,
+            "mean_improvement": 0.0006271623274876658
+          },
+          "16": {
+            "count": 6197,
+            "mean_cosine": 0.9990023832677429,
+            "mean_l2": 3.5416925347811254,
+            "mean_uncertainty": 0.003326092916649759,
+            "mean_iterated_cosine": 0.9977695333663352,
+            "mean_improvement": 0.001232835493184721
+          }
+        },
+        "checkpoint": "/content/drive/.shortcut-targets-by-id/1-pRGWmlBPkGHDjsVrEctEJxoGmJcICki/worldmodels-canary/repo/outputs/canary/v0.1.0-canary-7/random/predictor.pt",
+        "checkpoint_identity": {
+          "kind": "file",
+          "path": "/content/drive/.shortcut-targets-by-id/1-pRGWmlBPkGHDjsVrEctEJxoGmJcICki/worldmodels-canary/repo/outputs/canary/v0.1.0-canary-7/random/predictor.pt",
+          "size": 84413693,
+          "mtime_ns": 1796584917000000000,
+          "sha256": "6a028abbca55882871621e12ddf001e7766acc2e291e5a229303445c9599f97a"
+        },
+        "checkpoint_metadata": {
+          "seed": 0,
+          "device": "cuda",
+          "train_steps": 6000,
+          "cache_path": "/content/drive/.shortcut-targets-by-id/1-pRGWmlBPkGHDjsVrEctEJxoGmJcICki/worldmodels-canary/repo/outputs/canary/v0.1.0-canary-7/random/train-cache",
+          "cache_identity": {
+            "kind": "cache_manifest",
+            "path": "/content/drive/.shortcut-targets-by-id/1-pRGWmlBPkGHDjsVrEctEJxoGmJcICki/worldmodels-canary/repo/outputs/canary/v0.1.0-canary-7/random/train-cache/manifest.json",
+            "size": 4488,
+            "mtime_ns": 1796583254000000000,
+            "sha256": "6824c181471a62b3206c4da1591e7d50e79d8f4832044f6fcfa34c13b6bec408"
+          },
+          "cache_manifest": {
+            "version": 2,
+            "num_shards": 4,
+            "num_trajectories": 32,
+            "latent_tokens": 16,
+            "latent_dim": 384,
+            "action_dim": 5,
+            "dtype": "torch.float16",
+            "shard_size": 8,
+            "trajectory_ids": [
+              "visual-cube-single-play-v0-train-00000000-00001001",
+              "visual-cube-single-play-v0-train-00001001-00002002",
+              "visual-cube-single-play-v0-train-00002002-00003003",
+              "visual-cube-single-play-v0-train-00003003-00004004",
+              "visual-cube-single-play-v0-train-00004004-00005005",
+              "visual-cube-single-play-v0-train-00005005-00006006",
+              "visual-cube-single-play-v0-train-00006006-00007007",
+              "visual-cube-single-play-v0-train-00007007-00008008",
+              "visual-cube-single-play-v0-train-00008008-00009009",
+              "visual-cube-single-play-v0-train-00009009-00010010",
+              "visual-cube-single-play-v0-train-00010010-00011011",
+              "visual-cube-single-play-v0-train-00011011-00012012",
+              "visual-cube-single-play-v0-train-00012012-00013013",
+              "visual-cube-single-play-v0-train-00013013-00014014",
+              "visual-cube-single-play-v0-train-00014014-00015015",
+              "visual-cube-single-play-v0-train-00015015-00016016",
+              "visual-cube-single-play-v0-train-00016016-00017017",
+              "visual-cube-single-play-v0-train-00017017-00018018",
+              "visual-cube-single-play-v0-train-00018018-00019019",
+              "visual-cube-single-play-v0-train-00019019-00020020",
+              "visual-cube-single-play-v0-train-00020020-00021021",
+              "visual-cube-single-play-v0-train-00021021-00022022",
+              "visual-cube-single-play-v0-train-00022022-00023023",
+              "visual-cube-single-play-v0-train-00023023-00024024",
+              "visual-cube-single-play-v0-train-00024024-00025025",
+              "visual-cube-single-play-v0-train-00025025-00026026",
+              "visual-cube-single-play-v0-train-00026026-00027027",
+              "visual-cube-single-play-v0-train-00027027-00028028",
+              "visual-cube-single-play-v0-train-00028028-00029029",
+              "visual-cube-single-play-v0-train-00029029-00030030",
+              "visual-cube-single-play-v0-train-00030030-00031031",
+              "visual-cube-single-play-v0-train-00031031-00032032"
+            ],
+            "splits": [
+              "train",
+              "train",
+              "calibration",
+              "train",
+              "train",
+              "train",
+              "train",
+              "train",
+              "train",
+              "train",
+              "train",
+              "train",
+              "calibration",
+              "train",
+              "train",
+              "train",
+              "train",
+              "calibration",
+              "calibration",
+              "train",
+              "train",
+              "train",
+              "calibration",
+              "train",
+              "train",
+              "train",
+              "calibration",
+              "train",
+              "calibration",
+              "train",
+              "train",
+              "train"
+            ],
+            "cluster_ids": [
+              "visual-cube-single-play-v0-train-00000000-00001001",
+              "visual-cube-single-play-v0-train-00001001-00002002",
+              "visual-cube-single-play-v0-train-00002002-00003003",
+              "visual-cube-single-play-v0-train-00003003-00004004",
+              "visual-cube-single-play-v0-train-00004004-00005005",
+              "visual-cube-single-play-v0-train-00005005-00006006",
+              "visual-cube-single-play-v0-train-00006006-00007007",
+              "visual-cube-single-play-v0-train-00007007-00008008",
+              "visual-cube-single-play-v0-train-00008008-00009009",
+              "visual-cube-single-play-v0-train-00009009-00010010",
+              "visual-cube-single-play-v0-train-00010010-00011011",
+              "visual-cube-single-play-v0-train-00011011-00012012",
+              "visual-cube-single-play-v0-train-00012012-00013013",
+              "visual-cube-single-play-v0-train-00013013-00014014",
+              "visual-cube-single-play-v0-train-00014014-00015015",
+              "visual-cube-single-play-v0-train-00015015-00016016",
+              "visual-cube-single-play-v0-train-00016016-00017017",
+              "visual-cube-single-play-v0-train-00017017-00018018",
+              "visual-cube-single-play-v0-train-00018018-00019019",
+              "visual-cube-single-play-v0-train-00019019-00020020",
+              "visual-cube-single-play-v0-train-00020020-00021021",
+              "visual-cube-single-play-v0-train-00021021-00022022",
+              "visual-cube-single-play-v0-train-00022022-00023023",
+              "visual-cube-single-play-v0-train-00023023-00024024",
+              "visual-cube-single-play-v0-train-00024024-00025025",
+              "visual-cube-single-play-v0-train-00025025-00026026",
+              "visual-cube-single-play-v0-train-00026026-00027027",
+              "visual-cube-single-play-v0-train-00027027-00028028",
+              "visual-cube-single-play-v0-train-00028028-00029029",
+              "visual-cube-single-play-v0-train-00029029-00030030",
+              "visual-cube-single-play-v0-train-00030030-00031031",
+              "visual-cube-single-play-v0-train-00031031-00032032"
+            ],
+            "default_split": "train",
+            "calibration_fraction": 0.2,
+            "split_seed": 0
+          },
+          "split": "train",
+          "split_trajectory_counts": {
+            "train": 25,
+            "calibration": 7,
+            "test": 0
+          },
+          "loss_protocol": "ensemble_beta_weighted_gaussian_nll+action_contrastive_margin",
+          "model_config": {
+            "latent_tokens": 16,
+            "latent_dim": 384,
+            "action_dim": 5,
+            "max_horizon": 16,
+            "model_dim": 256,
+            "action_heads": 4,
+            "action_layers": 2,
+            "predictor_layers": 2,
+            "dropout": 0.0,
+            "min_log_var": -6.0,
+            "max_log_var": 4.0,
+            "beta_nll": 0.5,
+            "cosine_weight": 0.1,
+            "inverse_dynamics_weight": 0.1,
+            "manifold_weight": 1.0,
+            "action_contrast_weight": 1.0,
+            "action_contrast_margin": 1.0,
+            "deterministic": false,
+            "ensemble_size": 3
+          },
+          "data_config": {
+            "horizons": [
+              1,
+              2,
+              4,
+              8,
+              16
+            ],
+            "max_horizon": 16
+          },
+          "training_config": {
+            "batch_size": 64,
+            "learning_rate": 0.0003,
+            "variance_warmup_steps": 10,
+            "grad_clip": 1.0
+          },
+          "num_workers": 0,
+          "torch_version": "2.14.1+cu130",
+          "metrics": {
+            "loss": -2.0245663320670526,
+            "regression": -2.4317810626914724,
+            "cosine": 0.001954435646533966,
+            "inverse_dynamics": 0.7240234795461098,
+            "action_contrast": 0.3346169385885199
+          }
+        },
+        "cache_path": "/content/drive/.shortcut-targets-by-id/1-pRGWmlBPkGHDjsVrEctEJxoGmJcICki/worldmodels-canary/repo/outputs/canary/v0.1.0-canary-7/random/validation-cache",
+        "cache_identity": {
+          "kind": "cache_manifest",
+          "path": "/content/drive/.shortcut-targets-by-id/1-pRGWmlBPkGHDjsVrEctEJxoGmJcICki/worldmodels-canary/repo/outputs/canary/v0.1.0-canary-7/random/validation-cache/manifest.json",
+          "size": 4733,
+          "mtime_ns": 1796584511000000000,
+          "sha256": "72293084be25253de18ba1c2332d10b955f2a326b2ad93afa412a11a43e9f94d"
+        },
+        "cache_manifest": {
+          "version": 2,
+          "num_shards": 4,
+          "num_trajectories": 32,
+          "latent_tokens": 16,
+          "latent_dim": 384,
+          "action_dim": 5,
+          "dtype": "torch.float16",
+          "shard_size": 8,
+          "trajectory_ids": [
+            "visual-cube-single-play-v0-validation-00000000-00001001",
+            "visual-cube-single-play-v0-validation-00001001-00002002",
+            "visual-cube-single-play-v0-validation-00002002-00003003",
+            "visual-cube-single-play-v0-validation-00003003-00004004",
+            "visual-cube-single-play-v0-validation-00004004-00005005",
+            "visual-cube-single-play-v0-validation-00005005-00006006",
+            "visual-cube-single-play-v0-validation-00006006-00007007",
+            "visual-cube-single-play-v0-validation-00007007-00008008",
+            "visual-cube-single-play-v0-validation-00008008-00009009",
+            "visual-cube-single-play-v0-validation-00009009-00010010",
+            "visual-cube-single-play-v0-validation-00010010-00011011",
+            "visual-cube-single-play-v0-validation-00011011-00012012",
+            "visual-cube-single-play-v0-validation-00012012-00013013",
+            "visual-cube-single-play-v0-validation-00013013-00014014",
+            "visual-cube-single-play-v0-validation-00014014-00015015",
+            "visual-cube-single-play-v0-validation-00015015-00016016",
+            "visual-cube-single-play-v0-validation-00016016-00017017",
+            "visual-cube-single-play-v0-validation-00017017-00018018",
+            "visual-cube-single-play-v0-validation-00018018-00019019",
+            "visual-cube-single-play-v0-validation-00019019-00020020",
+            "visual-cube-single-play-v0-validation-00020020-00021021",
+            "visual-cube-single-play-v0-validation-00021021-00022022",
+            "visual-cube-single-play-v0-validation-00022022-00023023",
+            "visual-cube-single-play-v0-validation-00023023-00024024",
+            "visual-cube-single-play-v0-validation-00024024-00025025",
+            "visual-cube-single-play-v0-validation-00025025-00026026",
+            "visual-cube-single-play-v0-validation-00026026-00027027",
+            "visual-cube-single-play-v0-validation-00027027-00028028",
+            "visual-cube-single-play-v0-validation-00028028-00029029",
+            "visual-cube-single-play-v0-validation-00029029-00030030",
+            "visual-cube-single-play-v0-validation-00030030-00031031",
+            "visual-cube-single-play-v0-validation-00031031-00032032"
+          ],
+          "splits": [
+            "test",
+            "test",
+            "test",
+            "test",
+            "test",
+            "test",
+            "test",
+            "test",
+            "test",
+            "test",
+            "test",
+            "test",
+            "test",
+            "test",
+            "test",
+            "test",
+            "test",
+            "test",
+            "test",
+            "test",
+            "test",
+            "test",
+            "test",
+            "test",
+            "test",
+            "test",
+            "test",
+            "test",
+            "test",
+            "test",
+            "test",
+            "test"
+          ],
+          "cluster_ids": [
+            "visual-cube-single-play-v0-validation-00000000-00001001",
+            "visual-cube-single-play-v0-validation-00001001-00002002",
+            "visual-cube-single-play-v0-validation-00002002-00003003",
+            "visual-cube-single-play-v0-validation-00003003-00004004",
+            "visual-cube-single-play-v0-validation-00004004-00005005",
+            "visual-cube-single-play-v0-validation-00005005-00006006",
+            "visual-cube-single-play-v0-validation-00006006-00007007",
+            "visual-cube-single-play-v0-validation-00007007-00008008",
+            "visual-cube-single-play-v0-validation-00008008-00009009",
+            "visual-cube-single-play-v0-validation-00009009-00010010",
+            "visual-cube-single-play-v0-validation-00010010-00011011",
+            "visual-cube-single-play-v0-validation-00011011-00012012",
+            "visual-cube-single-play-v0-validation-00012012-00013013",
+            "visual-cube-single-play-v0-validation-00013013-00014014",
+            "visual-cube-single-play-v0-validation-00014014-00015015",
+            "visual-cube-single-play-v0-validation-00015015-00016016",
+            "visual-cube-single-play-v0-validation-00016016-00017017",
+            "visual-cube-single-play-v0-validation-00017017-00018018",
+            "visual-cube-single-play-v0-validation-00018018-00019019",
+            "visual-cube-single-play-v0-validation-00019019-00020020",
+            "visual-cube-single-play-v0-validation-00020020-00021021",
+            "visual-cube-single-play-v0-validation-00021021-00022022",
+            "visual-cube-single-play-v0-validation-00022022-00023023",
+            "visual-cube-single-play-v0-validation-00023023-00024024",
+            "visual-cube-single-play-v0-validation-00024024-00025025",
+            "visual-cube-single-play-v0-validation-00025025-00026026",
+            "visual-cube-single-play-v0-validation-00026026-00027027",
+            "visual-cube-single-play-v0-validation-00027027-00028028",
+            "visual-cube-single-play-v0-validation-00028028-00029029",
+            "visual-cube-single-play-v0-validation-00029029-00030030",
+            "visual-cube-single-play-v0-validation-00030030-00031031",
+            "visual-cube-single-play-v0-validation-00031031-00032032"
+          ],
+          "default_split": "test",
+          "calibration_fraction": 0.0,
+          "split_seed": 0
+        },
+        "split": "test",
+        "split_trajectory_counts": {
+          "train": 0,
+          "calibration": 0,
+          "test": 32
+        },
+        "reference_cache": "/content/drive/.shortcut-targets-by-id/1-pRGWmlBPkGHDjsVrEctEJxoGmJcICki/worldmodels-canary/repo/outputs/canary/v0.1.0-canary-7/random/train-cache",
+        "use_manifold": true,
+        "threshold_quantile": 0.85,
+        "divergence_quantile": 0.85,
+        "uncertainty_regimes": {
+          "sample_count": 96000,
+          "ood_noise_std": 1.0,
+          "corruption_seed": 0,
+          "regimes": {
+            "in_distribution": {
+              "count": 32000,
+              "mean_cosine": 0.9991605877876282,
+              "mean_l2": 3.252878427505493,
+              "mean_uncertainty": 0.0035387908574193716,
+              "mean_aleatoric_variance": 0.002931260969489813,
+              "mean_manifold_drift": 0.0006075300043448806,
+              "mean_inverse_rmse": 0.712104856967926,
+              "uncertainty_error_correlation": 0.08594390004873276
+            },
+            "shuffled_actions": {
+              "count": 32000,
+              "mean_cosine": 0.9978288412094116,
+              "mean_l2": 5.180752754211426,
+              "mean_uncertainty": 0.09588847309350967,
+              "mean_aleatoric_variance": 0.09427366405725479,
+              "mean_manifold_drift": 0.0016148174181580544,
+              "mean_inverse_rmse": 0.9901463389396667,
+              "uncertainty_error_correlation": 0.7687534093856812
+            },
+            "ood_state": {
+              "count": 32000,
+              "mean_cosine": 0.9798579812049866,
+              "mean_l2": 16.261377334594727,
+              "mean_uncertainty": 0.04748372733592987,
+              "mean_aleatoric_variance": 0.032053619623184204,
+              "mean_manifold_drift": 0.015430106781423092,
+              "mean_inverse_rmse": 0.8056440949440002,
+              "uncertainty_error_correlation": 0.5478152632713318
+            }
+          },
+          "per_horizon": {
+            "1": {
+              "count": 6504,
+              "regimes": {
+                "in_distribution": {
+                  "count": 6504,
+                  "mean_cosine": 0.9992766380310059,
+                  "mean_l2": 3.029874563217163,
+                  "mean_uncertainty": 0.0032492666505277157,
+                  "mean_aleatoric_variance": 0.0026552893687039614,
+                  "mean_manifold_drift": 0.0005939772818237543,
+                  "mean_inverse_rmse": 0.73014235496521,
+                  "uncertainty_error_correlation": 0.18980011343955994
+                },
+                "shuffled_actions": {
+                  "count": 6504,
+                  "mean_cosine": 0.997115433216095,
+                  "mean_l2": 6.372320175170898,
+                  "mean_uncertainty": 0.0878695398569107,
+                  "mean_aleatoric_variance": 0.08539831638336182,
+                  "mean_manifold_drift": 0.002471219515427947,
+                  "mean_inverse_rmse": 2.036125659942627,
+                  "uncertainty_error_correlation": 0.8476561903953552
+                },
+                "ood_state": {
+                  "count": 6504,
+                  "mean_cosine": 0.9800565838813782,
+                  "mean_l2": 16.180524826049805,
+                  "mean_uncertainty": 0.04759972169995308,
+                  "mean_aleatoric_variance": 0.03210000321269035,
+                  "mean_manifold_drift": 0.015499717555940151,
+                  "mean_inverse_rmse": 0.8148448467254639,
+                  "uncertainty_error_correlation": 0.6359850168228149
+                }
+              },
+              "shuffled_action_detection_auroc": 0.9683815542029959,
+              "ood_state_detection_auroc": 1.000000094558141,
+              "combined_corruption_detection_auroc": 0.9841907298224274
+            },
+            "2": {
+              "count": 6349,
+              "regimes": {
+                "in_distribution": {
+                  "count": 6349,
+                  "mean_cosine": 0.9992339611053467,
+                  "mean_l2": 3.1163747310638428,
+                  "mean_uncertainty": 0.0037588654085993767,
+                  "mean_aleatoric_variance": 0.003159918822348118,
+                  "mean_manifold_drift": 0.0005989470519125462,
+                  "mean_inverse_rmse": 0.7055884599685669,
+                  "uncertainty_error_correlation": 0.10414468497037888
+                },
+                "shuffled_actions": {
+                  "count": 6349,
+                  "mean_cosine": 0.9991998076438904,
+                  "mean_l2": 3.194767713546753,
+                  "mean_uncertainty": 0.006327464710921049,
+                  "mean_aleatoric_variance": 0.005710429511964321,
+                  "mean_manifold_drift": 0.0006170353735797107,
+                  "mean_inverse_rmse": 0.695447564125061,
+                  "uncertainty_error_correlation": 0.43184852600097656
+                },
+                "ood_state": {
+                  "count": 6349,
+                  "mean_cosine": 0.9800574779510498,
+                  "mean_l2": 16.18714141845703,
+                  "mean_uncertainty": 0.04774513840675354,
+                  "mean_aleatoric_variance": 0.03230009600520134,
+                  "mean_manifold_drift": 0.015445037744939327,
+                  "mean_inverse_rmse": 0.8098926544189453,
+                  "uncertainty_error_correlation": 0.6274802088737488
+                }
+              },
+              "shuffled_action_detection_auroc": 0.7194263499341016,
+              "ood_state_detection_auroc": 1.00000009923145,
+              "combined_corruption_detection_auroc": 0.8597131129473946
+            },
+            "4": {
+              "count": 6501,
+              "regimes": {
+                "in_distribution": {
+                  "count": 6501,
+                  "mean_cosine": 0.9991738796234131,
+                  "mean_l2": 3.2326467037200928,
+                  "mean_uncertainty": 0.0037177233025431633,
+                  "mean_aleatoric_variance": 0.0031078543979674578,
+                  "mean_manifold_drift": 0.0006098690791986883,
+                  "mean_inverse_rmse": 0.6676269769668579,
+                  "uncertainty_error_correlation": 0.14644309878349304
+                },
+                "shuffled_actions": {
+                  "count": 6501,
+                  "mean_cosine": 0.9989939332008362,
+                  "mean_l2": 3.5544543266296387,
+                  "mean_uncertainty": 0.024422867223620415,
+                  "mean_aleatoric_variance": 0.02368091233074665,
+                  "mean_manifold_drift": 0.0007419509347528219,
+                  "mean_inverse_rmse": 0.6610432863235474,
+                  "uncertainty_error_correlation": 0.7637741565704346
+                },
+                "ood_state": {
+                  "count": 6501,
+                  "mean_cosine": 0.9799485206604004,
+                  "mean_l2": 16.232135772705078,
+                  "mean_uncertainty": 0.047563210129737854,
+                  "mean_aleatoric_variance": 0.03212685137987137,
+                  "mean_manifold_drift": 0.01543636154383421,
+                  "mean_inverse_rmse": 0.7862884998321533,
+                  "uncertainty_error_correlation": 0.6148459315299988
+                }
+              },
+              "shuffled_action_detection_auroc": 0.8012750679962363,
+              "ood_state_detection_auroc": 1.0,
+              "combined_corruption_detection_auroc": 0.9006373328765744
+            },
+            "8": {
+              "count": 6449,
+              "regimes": {
+                "in_distribution": {
+                  "count": 6449,
+                  "mean_cosine": 0.9991099834442139,
+                  "mean_l2": 3.3550360202789307,
+                  "mean_uncertainty": 0.0036381345707923174,
+                  "mean_aleatoric_variance": 0.0030227291863411665,
+                  "mean_manifold_drift": 0.0006154054426588118,
+                  "mean_inverse_rmse": 0.6888359785079956,
+                  "uncertainty_error_correlation": 0.08093911409378052
+                },
+                "shuffled_actions": {
+                  "count": 6449,
+                  "mean_cosine": 0.9980365633964539,
+                  "mean_l2": 4.995325088500977,
+                  "mean_uncertainty": 0.13073785603046417,
+                  "mean_aleatoric_variance": 0.1293310970067978,
+                  "mean_manifold_drift": 0.0014067620504647493,
+                  "mean_inverse_rmse": 0.7048901319503784,
+                  "uncertainty_error_correlation": 0.7594759464263916
+                },
+                "ood_state": {
+                  "count": 6449,
+                  "mean_cosine": 0.9797563552856445,
+                  "mean_l2": 16.29927635192871,
+                  "mean_uncertainty": 0.04736201837658882,
+                  "mean_aleatoric_variance": 0.031964875757694244,
+                  "mean_manifold_drift": 0.015397138893604279,
+                  "mean_inverse_rmse": 0.7876526117324829,
+                  "uncertainty_error_correlation": 0.5065581202507019
+                }
+              },
+              "shuffled_action_detection_auroc": 0.9638018647978854,
+              "ood_state_detection_auroc": 0.9995367592009359,
+              "combined_corruption_detection_auroc": 0.9816692037992862
+            },
+            "16": {
+              "count": 6197,
+              "regimes": {
+                "in_distribution": {
+                  "count": 6197,
+                  "mean_cosine": 0.9990023970603943,
+                  "mean_l2": 3.5416929721832275,
+                  "mean_uncertainty": 0.003326093079522252,
+                  "mean_aleatoric_variance": 0.0027061947621405125,
+                  "mean_manifold_drift": 0.0006198982591740787,
+                  "mean_inverse_rmse": 0.7707248330116272,
+                  "uncertainty_error_correlation": 0.08041407912969589
+                },
+                "shuffled_actions": {
+                  "count": 6197,
+                  "mean_cosine": 0.9957342743873596,
+                  "mean_l2": 7.8638997077941895,
+                  "mean_uncertainty": 0.234767347574234,
+                  "mean_aleatoric_variance": 0.23189693689346313,
+                  "mean_manifold_drift": 0.002870445605367422,
+                  "mean_inverse_rmse": 0.8363798260688782,
+                  "uncertainty_error_correlation": 0.5495338439941406
+                },
+                "ood_state": {
+                  "count": 6197,
+                  "mean_cosine": 0.9794558882713318,
+                  "mean_l2": 16.41352653503418,
+                  "mean_uncertainty": 0.047137435525655746,
+                  "mean_aleatoric_variance": 0.03176793083548546,
+                  "mean_manifold_drift": 0.015369501896202564,
+                  "mean_inverse_rmse": 0.8306629061698914,
+                  "uncertainty_error_correlation": 0.49125993251800537
+                }
+              },
+              "shuffled_action_detection_auroc": 0.9987694650149159,
+              "ood_state_detection_auroc": 0.9998122012376751,
+              "combined_corruption_detection_auroc": 0.999290768026891
+            }
+          },
+          "shuffled_action_detection_auroc": 0.896090375,
+          "ood_state_detection_auroc": 0.999871125,
+          "combined_corruption_detection_auroc": 0.94798075,
+          "stop_threshold": 0.003443250898271799,
+          "stop_threshold_source": "fixed_calibration"
+        }
+      }
+    },
+    "action_supervised": {
+      "representation": {
+        "cache": "/content/drive/.shortcut-targets-by-id/1-pRGWmlBPkGHDjsVrEctEJxoGmJcICki/worldmodels-canary/repo/outputs/canary/v0.1.0-canary-7/action_supervised/validation-cache",
+        "train_cache": "/content/drive/.shortcut-targets-by-id/1-pRGWmlBPkGHDjsVrEctEJxoGmJcICki/worldmodels-canary/repo/outputs/canary/v0.1.0-canary-7/action_supervised/train-cache",
+        "split": "test",
+        "train_trajectories": 25,
+        "eval_trajectories": 32,
+        "train_transitions": 4096,
+        "eval_transitions": 2048,
+        "adjacent_frame": {
+          "mean": 0.9999837279319763,
+          "count": 32000
+        },
+        "latent_variance": 3.0615217383456184e-06,
+        "effective_rank": {
+          "mean_token_effective_rank": 15.982038915157318,
+          "normalized_by_latent_dim": 0.041619893008222185,
+          "per_token_effective_rank": [
+            15.954236030578613,
+            15.982427597045898,
+            16.013635635375977,
+            15.990520477294922,
+            15.96122932434082,
+            15.961585998535156,
+            15.997204780578613,
+            15.993814468383789,
+            15.937731742858887,
+            15.98971939086914,
+            16.01956558227539,
+            15.961210250854492,
+            15.986628532409668,
+            16.00352668762207,
+            16.003957748413086,
+            15.955628395080566
+          ]
+        },
+        "action_predictability": {
+          "r2": 0.23039120435714722,
+          "shuffled_action_r2": -0.4841970205307007,
+          "counterfactual_sensitivity": 0.7145882248878479
+        },
+        "dynamics": {
+          "true_action_cosine": 0.8226431608200073,
+          "shuffled_action_cosine": 0.8150342702865601,
+          "counterfactual_action_sensitivity": 0.007608843967318535
+        },
+        "next_state_ranking": {
+          "count": 2048,
+          "top1": 0.85693359375,
+          "top5": 0.98291015625,
+          "mean_reciprocal_rank": 0.9144042730331421,
+          "mean_chance_top1": 0.0078125
+        },
+        "protocol": {
+          "seed": 0,
+          "projection_dim": 256,
+          "ridge": 1.0,
+          "max_train_transitions": 4096,
+          "max_eval_transitions": 2048,
+          "fit_split": "train"
+        },
+        "cache_identity": {
+          "kind": "cache_manifest",
+          "path": "/content/drive/.shortcut-targets-by-id/1-pRGWmlBPkGHDjsVrEctEJxoGmJcICki/worldmodels-canary/repo/outputs/canary/v0.1.0-canary-7/action_supervised/validation-cache/manifest.json",
+          "size": 4733,
+          "mtime_ns": 1796587568000000000,
+          "sha256": "72293084be25253de18ba1c2332d10b955f2a326b2ad93afa412a11a43e9f94d"
+        },
+        "train_cache_identity": {
+          "kind": "cache_manifest",
+          "path": "/content/drive/.shortcut-targets-by-id/1-pRGWmlBPkGHDjsVrEctEJxoGmJcICki/worldmodels-canary/repo/outputs/canary/v0.1.0-canary-7/action_supervised/train-cache/manifest.json",
+          "size": 4488,
+          "mtime_ns": 1796586315000000000,
+          "sha256": "6824c181471a62b3206c4da1591e7d50e79d8f4832044f6fcfa34c13b6bec408"
+        }
+      },
+      "calibration": {
+        "sample_count": 7000,
+        "mean_cosine": 0.9989734292030334,
+        "mean_l2": 0.5923447012901306,
+        "mean_uncertainty": 0.004582771100103855,
+        "mean_inverse_rmse": 0.44940587878227234,
+        "uncertainty_error_correlation": 0.4929213523864746,
+        "divergence_auroc": 0.9206700280112045,
+        "divergence_l2_threshold": 0.7299938201904297,
+        "stop_threshold": 0.004849831573665142,
+        "stop_threshold_source": "calibration_split_fit",
+        "calibration": {
+          "gaussian_nll": -2.0120584964752197,
+          "expected_calibration_error": 0.0035540591925382614,
+          "reliability_bins": [
+            {
+              "lower": 0.002497853245586157,
+              "upper": 0.026869451627135277,
+              "count": 6935,
+              "mean_variance": 0.0031351051293313503,
+              "mean_squared_error": 5.912876076763496e-05
+            },
+            {
+              "lower": 0.026869451627135277,
+              "upper": 0.05124104768037796,
+              "count": 42,
+              "mean_variance": 0.0362577959895134,
+              "mean_squared_error": 0.0001758795988280326
+            },
+            {
+              "lower": 0.05124104768037796,
+              "upper": 0.07561264932155609,
+              "count": 13,
+              "mean_variance": 0.0583832673728466,
+              "mean_squared_error": 0.00024228886468335986
+            },
+            {
+              "lower": 0.07561264932155609,
+              "upper": 0.09998424351215363,
+              "count": 4,
+              "mean_variance": 0.08883152902126312,
+              "mean_squared_error": 0.0002935326483566314
+            },
+            {
+              "lower": 0.09998424351215363,
+              "upper": 0.12435585260391235,
+              "count": 3,
+              "mean_variance": 0.10945308208465576,
+              "mean_squared_error": 0.0003181298670824617
+            },
+            {
+              "lower": 0.12435585260391235,
+              "upper": 0.1487274467945099,
+              "count": 0,
+              "mean_variance": 0.0,
+              "mean_squared_error": 0.0
+            },
+            {
+              "lower": 0.1487274467945099,
+              "upper": 0.17309904098510742,
+              "count": 1,
+              "mean_variance": 0.16780154407024384,
+              "mean_squared_error": 0.0003595189191401005
+            },
+            {
+              "lower": 0.17309904098510742,
+              "upper": 0.19747063517570496,
+              "count": 1,
+              "mean_variance": 0.18088655173778534,
+              "mean_squared_error": 0.0003816201351583004
+            },
+            {
+              "lower": 0.19747063517570496,
+              "upper": 0.22184224426746368,
+              "count": 0,
+              "mean_variance": 0.0,
+              "mean_squared_error": 0.0
+            },
+            {
+              "lower": 0.22184224426746368,
+              "upper": 0.24621383845806122,
+              "count": 1,
+              "mean_variance": 0.24621383845806122,
+              "mean_squared_error": 0.0004748601350001991
+            }
+          ],
+          "interval_coverage": {
+            "z_1.000000": 0.9983606934547424,
+            "z_1.644854": 0.9998348951339722,
+            "z_1.959964": 0.9999454617500305
+          },
+          "confidence_intervals": {
+            "gaussian_nll": {
+              "lower": -2.0164054214954374,
+              "upper": -2.0063864827156066
+            },
+            "mean_cosine": {
+              "lower": 0.9989366874098777,
+              "upper": 0.9990063145756721
+            },
+            "mean_l2": {
+              "lower": 0.5840353637933731,
+              "upper": 0.6016059800982475
+            },
+            "coverage_z_1.000000": {
+              "lower": 0.9981445625424386,
+              "upper": 0.9985665678977966
+            },
+            "coverage_z_1.644854": {
+              "lower": 0.99981187582016,
+              "upper": 0.9998578533530236
+            },
+            "coverage_z_1.959964": {
+              "lower": 0.9999343127012252,
+              "upper": 0.9999569177627563
+            }
+          },
+          "bootstrap": {
+            "resamples": 200,
+            "confidence": 0.95,
+            "seed": 0,
+            "cluster_count": 7
+          }
+        },
+        "per_horizon": {
+          "1": {
+            "count": 1418,
+            "mean_cosine": 0.9990946034702495,
+            "mean_l2": 0.5537458968011213,
+            "mean_uncertainty": 0.0037165974432337183,
+            "mean_iterated_cosine": 0.9990945959461088,
+            "mean_improvement": 0.0
+          },
+          "2": {
+            "count": 1403,
+            "mean_cosine": 0.9990656302813029,
+            "mean_l2": 0.5662404372491585,
+            "mean_uncertainty": 0.003918841426278692,
+            "mean_iterated_cosine": 0.9990776462888004,
+            "mean_improvement": -1.2023654565246974e-05
+          },
+          "4": {
+            "count": 1435,
+            "mean_cosine": 0.9989006651403182,
+            "mean_l2": 0.6116154729281569,
+            "mean_uncertainty": 0.005336486529364195,
+            "mean_iterated_cosine": 0.9990517330501968,
+            "mean_improvement": -0.0001510745556927724
+          },
+          "8": {
+            "count": 1416,
+            "mean_cosine": 0.9988786016648772,
+            "mean_l2": 0.6197176808438732,
+            "mean_uncertainty": 0.005545599248633841,
+            "mean_iterated_cosine": 0.9990721070076113,
+            "mean_improvement": -0.0001935142665933081
+          },
+          "16": {
+            "count": 1328,
+            "mean_cosine": 0.9989262371357664,
+            "mean_l2": 0.6111278034836413,
+            "mean_uncertainty": 0.004367998751730333,
+            "mean_iterated_cosine": 0.9990475851458958,
+            "mean_improvement": -0.00012135851275489991
+          }
+        },
+        "checkpoint": "/content/drive/.shortcut-targets-by-id/1-pRGWmlBPkGHDjsVrEctEJxoGmJcICki/worldmodels-canary/repo/outputs/canary/v0.1.0-canary-7/action_supervised/predictor.pt",
+        "checkpoint_identity": {
+          "kind": "file",
+          "path": "/content/drive/.shortcut-targets-by-id/1-pRGWmlBPkGHDjsVrEctEJxoGmJcICki/worldmodels-canary/repo/outputs/canary/v0.1.0-canary-7/action_supervised/predictor.pt",
+          "size": 84413757,
+          "mtime_ns": 1796587961000000000,
+          "sha256": "b997b12833369ccad72d20480b789c3db32e7536b4ef14ee514b16be9e63fb5f"
+        },
+        "checkpoint_metadata": {
+          "seed": 0,
+          "device": "cuda",
+          "train_steps": 6000,
+          "cache_path": "/content/drive/.shortcut-targets-by-id/1-pRGWmlBPkGHDjsVrEctEJxoGmJcICki/worldmodels-canary/repo/outputs/canary/v0.1.0-canary-7/action_supervised/train-cache",
+          "cache_identity": {
+            "kind": "cache_manifest",
+            "path": "/content/drive/.shortcut-targets-by-id/1-pRGWmlBPkGHDjsVrEctEJxoGmJcICki/worldmodels-canary/repo/outputs/canary/v0.1.0-canary-7/action_supervised/train-cache/manifest.json",
+            "size": 4488,
+            "mtime_ns": 1796586315000000000,
+            "sha256": "6824c181471a62b3206c4da1591e7d50e79d8f4832044f6fcfa34c13b6bec408"
+          },
+          "cache_manifest": {
+            "version": 2,
+            "num_shards": 4,
+            "num_trajectories": 32,
+            "latent_tokens": 16,
+            "latent_dim": 384,
+            "action_dim": 5,
+            "dtype": "torch.float16",
+            "shard_size": 8,
+            "trajectory_ids": [
+              "visual-cube-single-play-v0-train-00000000-00001001",
+              "visual-cube-single-play-v0-train-00001001-00002002",
+              "visual-cube-single-play-v0-train-00002002-00003003",
+              "visual-cube-single-play-v0-train-00003003-00004004",
+              "visual-cube-single-play-v0-train-00004004-00005005",
+              "visual-cube-single-play-v0-train-00005005-00006006",
+              "visual-cube-single-play-v0-train-00006006-00007007",
+              "visual-cube-single-play-v0-train-00007007-00008008",
+              "visual-cube-single-play-v0-train-00008008-00009009",
+              "visual-cube-single-play-v0-train-00009009-00010010",
+              "visual-cube-single-play-v0-train-00010010-00011011",
+              "visual-cube-single-play-v0-train-00011011-00012012",
+              "visual-cube-single-play-v0-train-00012012-00013013",
+              "visual-cube-single-play-v0-train-00013013-00014014",
+              "visual-cube-single-play-v0-train-00014014-00015015",
+              "visual-cube-single-play-v0-train-00015015-00016016",
+              "visual-cube-single-play-v0-train-00016016-00017017",
+              "visual-cube-single-play-v0-train-00017017-00018018",
+              "visual-cube-single-play-v0-train-00018018-00019019",
+              "visual-cube-single-play-v0-train-00019019-00020020",
+              "visual-cube-single-play-v0-train-00020020-00021021",
+              "visual-cube-single-play-v0-train-00021021-00022022",
+              "visual-cube-single-play-v0-train-00022022-00023023",
+              "visual-cube-single-play-v0-train-00023023-00024024",
+              "visual-cube-single-play-v0-train-00024024-00025025",
+              "visual-cube-single-play-v0-train-00025025-00026026",
+              "visual-cube-single-play-v0-train-00026026-00027027",
+              "visual-cube-single-play-v0-train-00027027-00028028",
+              "visual-cube-single-play-v0-train-00028028-00029029",
+              "visual-cube-single-play-v0-train-00029029-00030030",
+              "visual-cube-single-play-v0-train-00030030-00031031",
+              "visual-cube-single-play-v0-train-00031031-00032032"
+            ],
+            "splits": [
+              "train",
+              "train",
+              "calibration",
+              "train",
+              "train",
+              "train",
+              "train",
+              "train",
+              "train",
+              "train",
+              "train",
+              "train",
+              "calibration",
+              "train",
+              "train",
+              "train",
+              "train",
+              "calibration",
+              "calibration",
+              "train",
+              "train",
+              "train",
+              "calibration",
+              "train",
+              "train",
+              "train",
+              "calibration",
+              "train",
+              "calibration",
+              "train",
+              "train",
+              "train"
+            ],
+            "cluster_ids": [
+              "visual-cube-single-play-v0-train-00000000-00001001",
+              "visual-cube-single-play-v0-train-00001001-00002002",
+              "visual-cube-single-play-v0-train-00002002-00003003",
+              "visual-cube-single-play-v0-train-00003003-00004004",
+              "visual-cube-single-play-v0-train-00004004-00005005",
+              "visual-cube-single-play-v0-train-00005005-00006006",
+              "visual-cube-single-play-v0-train-00006006-00007007",
+              "visual-cube-single-play-v0-train-00007007-00008008",
+              "visual-cube-single-play-v0-train-00008008-00009009",
+              "visual-cube-single-play-v0-train-00009009-00010010",
+              "visual-cube-single-play-v0-train-00010010-00011011",
+              "visual-cube-single-play-v0-train-00011011-00012012",
+              "visual-cube-single-play-v0-train-00012012-00013013",
+              "visual-cube-single-play-v0-train-00013013-00014014",
+              "visual-cube-single-play-v0-train-00014014-00015015",
+              "visual-cube-single-play-v0-train-00015015-00016016",
+              "visual-cube-single-play-v0-train-00016016-00017017",
+              "visual-cube-single-play-v0-train-00017017-00018018",
+              "visual-cube-single-play-v0-train-00018018-00019019",
+              "visual-cube-single-play-v0-train-00019019-00020020",
+              "visual-cube-single-play-v0-train-00020020-00021021",
+              "visual-cube-single-play-v0-train-00021021-00022022",
+              "visual-cube-single-play-v0-train-00022022-00023023",
+              "visual-cube-single-play-v0-train-00023023-00024024",
+              "visual-cube-single-play-v0-train-00024024-00025025",
+              "visual-cube-single-play-v0-train-00025025-00026026",
+              "visual-cube-single-play-v0-train-00026026-00027027",
+              "visual-cube-single-play-v0-train-00027027-00028028",
+              "visual-cube-single-play-v0-train-00028028-00029029",
+              "visual-cube-single-play-v0-train-00029029-00030030",
+              "visual-cube-single-play-v0-train-00030030-00031031",
+              "visual-cube-single-play-v0-train-00031031-00032032"
+            ],
+            "default_split": "train",
+            "calibration_fraction": 0.2,
+            "split_seed": 0
+          },
+          "split": "train",
+          "split_trajectory_counts": {
+            "train": 25,
+            "calibration": 7,
+            "test": 0
+          },
+          "loss_protocol": "ensemble_beta_weighted_gaussian_nll+action_contrastive_margin",
+          "model_config": {
+            "latent_tokens": 16,
+            "latent_dim": 384,
+            "action_dim": 5,
+            "max_horizon": 16,
+            "model_dim": 256,
+            "action_heads": 4,
+            "action_layers": 2,
+            "predictor_layers": 2,
+            "dropout": 0.0,
+            "min_log_var": -6.0,
+            "max_log_var": 4.0,
+            "beta_nll": 0.5,
+            "cosine_weight": 0.1,
+            "inverse_dynamics_weight": 0.1,
+            "manifold_weight": 1.0,
+            "action_contrast_weight": 1.0,
+            "action_contrast_margin": 1.0,
+            "deterministic": false,
+            "ensemble_size": 3
+          },
+          "data_config": {
+            "horizons": [
+              1,
+              2,
+              4,
+              8,
+              16
+            ],
+            "max_horizon": 16
+          },
+          "training_config": {
+            "batch_size": 64,
+            "learning_rate": 0.0003,
+            "variance_warmup_steps": 10,
+            "grad_clip": 1.0
+          },
+          "num_workers": 0,
+          "torch_version": "2.14.1+cu130",
+          "metrics": {
+            "loss": -2.444834500707686,
+            "regression": -2.899583003346226,
+            "cosine": 0.0030362498064835865,
+            "inverse_dynamics": 0.480467635559539,
+            "action_contrast": 0.40639811372384427
+          }
+        },
+        "cache_path": "/content/drive/.shortcut-targets-by-id/1-pRGWmlBPkGHDjsVrEctEJxoGmJcICki/worldmodels-canary/repo/outputs/canary/v0.1.0-canary-7/action_supervised/train-cache",
+        "cache_identity": {
+          "kind": "cache_manifest",
+          "path": "/content/drive/.shortcut-targets-by-id/1-pRGWmlBPkGHDjsVrEctEJxoGmJcICki/worldmodels-canary/repo/outputs/canary/v0.1.0-canary-7/action_supervised/train-cache/manifest.json",
+          "size": 4488,
+          "mtime_ns": 1796586315000000000,
+          "sha256": "6824c181471a62b3206c4da1591e7d50e79d8f4832044f6fcfa34c13b6bec408"
+        },
+        "cache_manifest": {
+          "version": 2,
+          "num_shards": 4,
+          "num_trajectories": 32,
+          "latent_tokens": 16,
+          "latent_dim": 384,
+          "action_dim": 5,
+          "dtype": "torch.float16",
+          "shard_size": 8,
+          "trajectory_ids": [
+            "visual-cube-single-play-v0-train-00000000-00001001",
+            "visual-cube-single-play-v0-train-00001001-00002002",
+            "visual-cube-single-play-v0-train-00002002-00003003",
+            "visual-cube-single-play-v0-train-00003003-00004004",
+            "visual-cube-single-play-v0-train-00004004-00005005",
+            "visual-cube-single-play-v0-train-00005005-00006006",
+            "visual-cube-single-play-v0-train-00006006-00007007",
+            "visual-cube-single-play-v0-train-00007007-00008008",
+            "visual-cube-single-play-v0-train-00008008-00009009",
+            "visual-cube-single-play-v0-train-00009009-00010010",
+            "visual-cube-single-play-v0-train-00010010-00011011",
+            "visual-cube-single-play-v0-train-00011011-00012012",
+            "visual-cube-single-play-v0-train-00012012-00013013",
+            "visual-cube-single-play-v0-train-00013013-00014014",
+            "visual-cube-single-play-v0-train-00014014-00015015",
+            "visual-cube-single-play-v0-train-00015015-00016016",
+            "visual-cube-single-play-v0-train-00016016-00017017",
+            "visual-cube-single-play-v0-train-00017017-00018018",
+            "visual-cube-single-play-v0-train-00018018-00019019",
+            "visual-cube-single-play-v0-train-00019019-00020020",
+            "visual-cube-single-play-v0-train-00020020-00021021",
+            "visual-cube-single-play-v0-train-00021021-00022022",
+            "visual-cube-single-play-v0-train-00022022-00023023",
+            "visual-cube-single-play-v0-train-00023023-00024024",
+            "visual-cube-single-play-v0-train-00024024-00025025",
+            "visual-cube-single-play-v0-train-00025025-00026026",
+            "visual-cube-single-play-v0-train-00026026-00027027",
+            "visual-cube-single-play-v0-train-00027027-00028028",
+            "visual-cube-single-play-v0-train-00028028-00029029",
+            "visual-cube-single-play-v0-train-00029029-00030030",
+            "visual-cube-single-play-v0-train-00030030-00031031",
+            "visual-cube-single-play-v0-train-00031031-00032032"
+          ],
+          "splits": [
+            "train",
+            "train",
+            "calibration",
+            "train",
+            "train",
+            "train",
+            "train",
+            "train",
+            "train",
+            "train",
+            "train",
+            "train",
+            "calibration",
+            "train",
+            "train",
+            "train",
+            "train",
+            "calibration",
+            "calibration",
+            "train",
+            "train",
+            "train",
+            "calibration",
+            "train",
+            "train",
+            "train",
+            "calibration",
+            "train",
+            "calibration",
+            "train",
+            "train",
+            "train"
+          ],
+          "cluster_ids": [
+            "visual-cube-single-play-v0-train-00000000-00001001",
+            "visual-cube-single-play-v0-train-00001001-00002002",
+            "visual-cube-single-play-v0-train-00002002-00003003",
+            "visual-cube-single-play-v0-train-00003003-00004004",
+            "visual-cube-single-play-v0-train-00004004-00005005",
+            "visual-cube-single-play-v0-train-00005005-00006006",
+            "visual-cube-single-play-v0-train-00006006-00007007",
+            "visual-cube-single-play-v0-train-00007007-00008008",
+            "visual-cube-single-play-v0-train-00008008-00009009",
+            "visual-cube-single-play-v0-train-00009009-00010010",
+            "visual-cube-single-play-v0-train-00010010-00011011",
+            "visual-cube-single-play-v0-train-00011011-00012012",
+            "visual-cube-single-play-v0-train-00012012-00013013",
+            "visual-cube-single-play-v0-train-00013013-00014014",
+            "visual-cube-single-play-v0-train-00014014-00015015",
+            "visual-cube-single-play-v0-train-00015015-00016016",
+            "visual-cube-single-play-v0-train-00016016-00017017",
+            "visual-cube-single-play-v0-train-00017017-00018018",
+            "visual-cube-single-play-v0-train-00018018-00019019",
+            "visual-cube-single-play-v0-train-00019019-00020020",
+            "visual-cube-single-play-v0-train-00020020-00021021",
+            "visual-cube-single-play-v0-train-00021021-00022022",
+            "visual-cube-single-play-v0-train-00022022-00023023",
+            "visual-cube-single-play-v0-train-00023023-00024024",
+            "visual-cube-single-play-v0-train-00024024-00025025",
+            "visual-cube-single-play-v0-train-00025025-00026026",
+            "visual-cube-single-play-v0-train-00026026-00027027",
+            "visual-cube-single-play-v0-train-00027027-00028028",
+            "visual-cube-single-play-v0-train-00028028-00029029",
+            "visual-cube-single-play-v0-train-00029029-00030030",
+            "visual-cube-single-play-v0-train-00030030-00031031",
+            "visual-cube-single-play-v0-train-00031031-00032032"
+          ],
+          "default_split": "train",
+          "calibration_fraction": 0.2,
+          "split_seed": 0
+        },
+        "split": "calibration",
+        "split_trajectory_counts": {
+          "train": 25,
+          "calibration": 7,
+          "test": 0
+        },
+        "reference_cache": "/content/drive/.shortcut-targets-by-id/1-pRGWmlBPkGHDjsVrEctEJxoGmJcICki/worldmodels-canary/repo/outputs/canary/v0.1.0-canary-7/action_supervised/train-cache",
+        "use_manifold": true,
+        "threshold_quantile": 0.85,
+        "divergence_quantile": 0.85,
+        "uncertainty_regimes": {
+          "sample_count": 21000,
+          "ood_noise_std": 1.0,
+          "corruption_seed": 0,
+          "regimes": {
+            "in_distribution": {
+              "count": 7000,
+              "mean_cosine": 0.9989734292030334,
+              "mean_l2": 0.5923447012901306,
+              "mean_uncertainty": 0.004582771100103855,
+              "mean_aleatoric_variance": 0.003614623099565506,
+              "mean_manifold_drift": 0.0009681481751613319,
+              "mean_inverse_rmse": 0.44940587878227234,
+              "uncertainty_error_correlation": 0.4929213523864746
+            },
+            "shuffled_actions": {
+              "count": 7000,
+              "mean_cosine": 0.9969058036804199,
+              "mean_l2": 1.055256962776184,
+              "mean_uncertainty": 0.07406490296125412,
+              "mean_aleatoric_variance": 0.07106766104698181,
+              "mean_manifold_drift": 0.0029972500633448362,
+              "mean_inverse_rmse": 0.8260555863380432,
+              "uncertainty_error_correlation": 0.8904132843017578
+            },
+            "ood_state": {
+              "count": 7000,
+              "mean_cosine": 0.6083999872207642,
+              "mean_l2": 13.305839538574219,
+              "mean_uncertainty": 1.9487475156784058,
+              "mean_aleatoric_variance": 1.5643577575683594,
+              "mean_manifold_drift": 0.3843899369239807,
+              "mean_inverse_rmse": 2.8908398151397705,
+              "uncertainty_error_correlation": 0.904154360294342
+            }
+          },
+          "per_horizon": {
+            "1": {
+              "count": 1418,
+              "regimes": {
+                "in_distribution": {
+                  "count": 1418,
+                  "mean_cosine": 0.9990947246551514,
+                  "mean_l2": 0.5537459254264832,
+                  "mean_uncertainty": 0.003716597333550453,
+                  "mean_aleatoric_variance": 0.0028689505998045206,
+                  "mean_manifold_drift": 0.0008476467919535935,
+                  "mean_inverse_rmse": 0.3218960165977478,
+                  "uncertainty_error_correlation": 0.6641685962677002
+                },
+                "shuffled_actions": {
+                  "count": 1418,
+                  "mean_cosine": 0.9948630332946777,
+                  "mean_l2": 1.406752586364746,
+                  "mean_uncertainty": 0.1425752192735672,
+                  "mean_aleatoric_variance": 0.13757479190826416,
+                  "mean_manifold_drift": 0.0050004213117063046,
+                  "mean_inverse_rmse": 1.5701664686203003,
+                  "uncertainty_error_correlation": 0.8877428770065308
+                },
+                "ood_state": {
+                  "count": 1418,
+                  "mean_cosine": 0.6160005331039429,
+                  "mean_l2": 13.18496322631836,
+                  "mean_uncertainty": 1.7674524784088135,
+                  "mean_aleatoric_variance": 1.3894599676132202,
+                  "mean_manifold_drift": 0.37799254059791565,
+                  "mean_inverse_rmse": 2.0455782413482666,
+                  "uncertainty_error_correlation": 0.8987814784049988
+                }
+              },
+              "shuffled_action_detection_auroc": 0.9772340709117711,
+              "ood_state_detection_auroc": 1.0,
+              "combined_corruption_detection_auroc": 0.9886170354558855
+            },
+            "2": {
+              "count": 1403,
+              "regimes": {
+                "in_distribution": {
+                  "count": 1403,
+                  "mean_cosine": 0.999065637588501,
+                  "mean_l2": 0.5662404298782349,
+                  "mean_uncertainty": 0.003918841946870089,
+                  "mean_aleatoric_variance": 0.0030419593676924706,
+                  "mean_manifold_drift": 0.000876881938893348,
+                  "mean_inverse_rmse": 0.3649104833602905,
+                  "uncertainty_error_correlation": 0.5417003631591797
+                },
+                "shuffled_actions": {
+                  "count": 1403,
+                  "mean_cosine": 0.9988924860954285,
+                  "mean_l2": 0.6167120933532715,
+                  "mean_uncertainty": 0.006596618331968784,
+                  "mean_aleatoric_variance": 0.005551507230848074,
+                  "mean_manifold_drift": 0.0010451109847053885,
+                  "mean_inverse_rmse": 0.37955406308174133,
+                  "uncertainty_error_correlation": 0.6539325714111328
+                },
+                "ood_state": {
+                  "count": 1403,
+                  "mean_cosine": 0.6065846085548401,
+                  "mean_l2": 13.34018325805664,
+                  "mean_uncertainty": 2.011986494064331,
+                  "mean_aleatoric_variance": 1.6260855197906494,
+                  "mean_manifold_drift": 0.3859008848667145,
+                  "mean_inverse_rmse": 2.055570363998413,
+                  "uncertainty_error_correlation": 0.9099628925323486
+                }
+              },
+              "shuffled_action_detection_auroc": 0.6569447711324222,
+              "ood_state_detection_auroc": 1.0,
+              "combined_corruption_detection_auroc": 0.8284723855662111
+            },
+            "4": {
+              "count": 1435,
+              "regimes": {
+                "in_distribution": {
+                  "count": 1435,
+                  "mean_cosine": 0.9989007115364075,
+                  "mean_l2": 0.6116154193878174,
+                  "mean_uncertainty": 0.005336486268788576,
+                  "mean_aleatoric_variance": 0.004295732825994492,
+                  "mean_manifold_drift": 0.0010407536756247282,
+                  "mean_inverse_rmse": 0.41814491152763367,
+                  "uncertainty_error_correlation": 0.4801071584224701
+                },
+                "shuffled_actions": {
+                  "count": 1435,
+                  "mean_cosine": 0.9981352686882019,
+                  "mean_l2": 0.8101693391799927,
+                  "mean_uncertainty": 0.02636919729411602,
+                  "mean_aleatoric_variance": 0.02457825466990471,
+                  "mean_manifold_drift": 0.0017909439047798514,
+                  "mean_inverse_rmse": 0.511441707611084,
+                  "uncertainty_error_correlation": 0.8555060029029846
+                },
+                "ood_state": {
+                  "count": 1435,
+                  "mean_cosine": 0.6032782793045044,
+                  "mean_l2": 13.39152717590332,
+                  "mean_uncertainty": 2.0719709396362305,
+                  "mean_aleatoric_variance": 1.6832332611083984,
+                  "mean_manifold_drift": 0.3887377083301544,
+                  "mean_inverse_rmse": 2.5573294162750244,
+                  "uncertainty_error_correlation": 0.9018247723579407
+                }
+              },
+              "shuffled_action_detection_auroc": 0.7815095484951863,
+              "ood_state_detection_auroc": 1.0,
+              "combined_corruption_detection_auroc": 0.8907547742475932
+            },
+            "8": {
+              "count": 1416,
+              "regimes": {
+                "in_distribution": {
+                  "count": 1416,
+                  "mean_cosine": 0.9988785982131958,
+                  "mean_l2": 0.6197177171707153,
+                  "mean_uncertainty": 0.005545598920434713,
+                  "mean_aleatoric_variance": 0.004476648755371571,
+                  "mean_manifold_drift": 0.00106895063072443,
+                  "mean_inverse_rmse": 0.5145893096923828,
+                  "uncertainty_error_correlation": 0.5901933908462524
+                },
+                "shuffled_actions": {
+                  "count": 1416,
+                  "mean_cosine": 0.996738076210022,
+                  "mean_l2": 1.130309820175171,
+                  "mean_uncertainty": 0.07782036811113358,
+                  "mean_aleatoric_variance": 0.07465450465679169,
+                  "mean_manifold_drift": 0.0031658688094466925,
+                  "mean_inverse_rmse": 0.7558168172836304,
+                  "uncertainty_error_correlation": 0.8933063745498657
+                },
+                "ood_state": {
+                  "count": 1416,
+                  "mean_cosine": 0.6072877645492554,
+                  "mean_l2": 13.313253402709961,
+                  "mean_uncertainty": 1.969915509223938,
+                  "mean_aleatoric_variance": 1.5837279558181763,
+                  "mean_manifold_drift": 0.3861875832080841,
+                  "mean_inverse_rmse": 3.5603129863739014,
+                  "uncertainty_error_correlation": 0.9002861380577087
+                }
+              },
+              "shuffled_action_detection_auroc": 0.9405906867439114,
+              "ood_state_detection_auroc": 1.0,
+              "combined_corruption_detection_auroc": 0.9702953433719557
+            },
+            "16": {
+              "count": 1328,
+              "regimes": {
+                "in_distribution": {
+                  "count": 1328,
+                  "mean_cosine": 0.9989261627197266,
+                  "mean_l2": 0.6111278533935547,
+                  "mean_uncertainty": 0.004367998335510492,
+                  "mean_aleatoric_variance": 0.0033607000950723886,
+                  "mean_manifold_drift": 0.0010072983568534255,
+                  "mean_inverse_rmse": 0.6391016244888306,
+                  "uncertainty_error_correlation": 0.5057098865509033
+                },
+                "shuffled_actions": {
+                  "count": 1328,
+                  "mean_cosine": 0.9958378672599792,
+                  "mean_l2": 1.3280611038208008,
+                  "mean_uncertainty": 0.11972453445196152,
+                  "mean_aleatoric_variance": 0.11568012833595276,
+                  "mean_manifold_drift": 0.0040444182232022285,
+                  "mean_inverse_rmse": 0.9180901050567627,
+                  "uncertainty_error_correlation": 0.8791961073875427
+                },
+                "ood_state": {
+                  "count": 1328,
+                  "mean_cosine": 0.6089226603507996,
+                  "mean_l2": 13.29812240600586,
+                  "mean_uncertainty": 1.9197967052459717,
+                  "mean_aleatoric_variance": 1.5367871522903442,
+                  "mean_manifold_drift": 0.383009672164917,
+                  "mean_inverse_rmse": 4.32237434387207,
+                  "uncertainty_error_correlation": 0.9094275832176208
+                }
+              },
+              "shuffled_action_detection_auroc": 0.9959616326752795,
+              "ood_state_detection_auroc": 1.0,
+              "combined_corruption_detection_auroc": 0.9979808163376397
+            }
+          },
+          "shuffled_action_detection_auroc": 0.8745924081632653,
+          "ood_state_detection_auroc": 1.000000081632653,
+          "combined_corruption_detection_auroc": 0.9372960816326531,
+          "stop_threshold": 0.004849831573665142,
+          "stop_threshold_source": "calibration_split_fit"
+        }
+      },
+      "test": {
+        "sample_count": 32000,
+        "mean_cosine": 0.9989792704582214,
+        "mean_l2": 0.5914000272750854,
+        "mean_uncertainty": 0.0044977013021707535,
+        "mean_inverse_rmse": 0.4459384083747864,
+        "uncertainty_error_correlation": 0.5352808833122253,
+        "divergence_auroc": 0.9208545343137254,
+        "divergence_l2_threshold": 0.726031482219696,
+        "stop_threshold": 0.004849831573665142,
+        "stop_threshold_source": "fixed_calibration",
+        "calibration": {
+          "gaussian_nll": -2.011565923690796,
+          "expected_calibration_error": 0.0034761992283165455,
+          "reliability_bins": [
+            {
+              "lower": 0.00249742204323411,
+              "upper": 0.027761584147810936,
+              "count": 31749,
+              "mean_variance": 0.0031789038330316544,
+              "mean_squared_error": 5.8980982430512086e-05
+            },
+            {
+              "lower": 0.027761584147810936,
+              "upper": 0.0530257485806942,
+              "count": 171,
+              "mean_variance": 0.0368385836482048,
+              "mean_squared_error": 0.00018720727530308068
+            },
+            {
+              "lower": 0.0530257485806942,
+              "upper": 0.07828991115093231,
+              "count": 58,
+              "mean_variance": 0.0638323426246643,
+              "mean_squared_error": 0.0002562023582868278
+            },
+            {
+              "lower": 0.07828991115093231,
+              "upper": 0.10355406999588013,
+              "count": 16,
+              "mean_variance": 0.08605162799358368,
+              "mean_squared_error": 0.0002960001875180751
+            },
+            {
+              "lower": 0.10355406999588013,
+              "upper": 0.12881824374198914,
+              "count": 4,
+              "mean_variance": 0.11115840077400208,
+              "mean_squared_error": 0.00033284269738942385
+            },
+            {
+              "lower": 0.12881824374198914,
+              "upper": 0.15408240258693695,
+              "count": 0,
+              "mean_variance": 0.0,
+              "mean_squared_error": 0.0
+            },
+            {
+              "lower": 0.15408240258693695,
+              "upper": 0.17934656143188477,
+              "count": 1,
+              "mean_variance": 0.15942536294460297,
+              "mean_squared_error": 0.0003291540197096765
+            },
+            {
+              "lower": 0.17934656143188477,
+              "upper": 0.20461073517799377,
+              "count": 0,
+              "mean_variance": 0.0,
+              "mean_squared_error": 0.0
+            },
+            {
+              "lower": 0.20461073517799377,
+              "upper": 0.2298748940229416,
+              "count": 0,
+              "mean_variance": 0.0,
+              "mean_squared_error": 0.0
+            },
+            {
+              "lower": 0.2298748940229416,
+              "upper": 0.2551390528678894,
+              "count": 1,
+              "mean_variance": 0.2551390528678894,
+              "mean_squared_error": 0.0004915321478620172
+            }
+          ],
+          "interval_coverage": {
+            "z_1.000000": 0.998467206954956,
+            "z_1.644854": 0.9998581409454346,
+            "z_1.959964": 0.9999565482139587
+          },
+          "confidence_intervals": {
+            "gaussian_nll": {
+              "lower": -2.0133299469947814,
+              "upper": -2.0094385743141174
+            },
+            "mean_cosine": {
+              "lower": 0.9989663273096084,
+              "upper": 0.9989920288324357
+            },
+            "mean_l2": {
+              "lower": 0.5884584456682205,
+              "upper": 0.5943814218044281
+            },
+            "coverage_z_1.000000": {
+              "lower": 0.9984034150838852,
+              "upper": 0.9985300481319428
+            },
+            "coverage_z_1.644854": {
+              "lower": 0.999844168126583,
+              "upper": 0.999871452152729
+            },
+            "coverage_z_1.959964": {
+              "lower": 0.9999512150883675,
+              "upper": 0.9999627530574798
+            }
+          },
+          "bootstrap": {
+            "resamples": 200,
+            "confidence": 0.95,
+            "seed": 0,
+            "cluster_count": 32
+          }
+        },
+        "per_horizon": {
+          "1": {
+            "count": 6504,
+            "mean_cosine": 0.9991257060937776,
+            "mean_l2": 0.5451911027104506,
+            "mean_uncertainty": 0.003670198344752974,
+            "mean_iterated_cosine": 0.9991256998620497,
+            "mean_improvement": 0.0
+          },
+          "2": {
+            "count": 6349,
+            "mean_cosine": 0.9990449084937432,
+            "mean_l2": 0.5724716907806294,
+            "mean_uncertainty": 0.004045507298421029,
+            "mean_iterated_cosine": 0.999067087411167,
+            "mean_improvement": -2.218645601727715e-05
+          },
+          "4": {
+            "count": 6501,
+            "mean_cosine": 0.9989036823708981,
+            "mean_l2": 0.6120861119040157,
+            "mean_uncertainty": 0.005323892818923442,
+            "mean_iterated_cosine": 0.9990631297833552,
+            "mean_improvement": -0.00015945494899271526
+          },
+          "8": {
+            "count": 6449,
+            "mean_cosine": 0.9988811561850212,
+            "mean_l2": 0.619796884810394,
+            "mean_uncertainty": 0.0051448468776998275,
+            "mean_iterated_cosine": 0.9990640569516976,
+            "mean_improvement": -0.00018290685745963274
+          },
+          "16": {
+            "count": 6197,
+            "mean_cosine": 0.9989398266012214,
+            "mean_l2": 0.6080381120907523,
+            "mean_uncertainty": 0.00428930090226946,
+            "mean_iterated_cosine": 0.9990536983943821,
+            "mean_improvement": -0.00011387802582316501
+          }
+        },
+        "checkpoint": "/content/drive/.shortcut-targets-by-id/1-pRGWmlBPkGHDjsVrEctEJxoGmJcICki/worldmodels-canary/repo/outputs/canary/v0.1.0-canary-7/action_supervised/predictor.pt",
+        "checkpoint_identity": {
+          "kind": "file",
+          "path": "/content/drive/.shortcut-targets-by-id/1-pRGWmlBPkGHDjsVrEctEJxoGmJcICki/worldmodels-canary/repo/outputs/canary/v0.1.0-canary-7/action_supervised/predictor.pt",
+          "size": 84413757,
+          "mtime_ns": 1796587961000000000,
+          "sha256": "b997b12833369ccad72d20480b789c3db32e7536b4ef14ee514b16be9e63fb5f"
+        },
+        "checkpoint_metadata": {
+          "seed": 0,
+          "device": "cuda",
+          "train_steps": 6000,
+          "cache_path": "/content/drive/.shortcut-targets-by-id/1-pRGWmlBPkGHDjsVrEctEJxoGmJcICki/worldmodels-canary/repo/outputs/canary/v0.1.0-canary-7/action_supervised/train-cache",
+          "cache_identity": {
+            "kind": "cache_manifest",
+            "path": "/content/drive/.shortcut-targets-by-id/1-pRGWmlBPkGHDjsVrEctEJxoGmJcICki/worldmodels-canary/repo/outputs/canary/v0.1.0-canary-7/action_supervised/train-cache/manifest.json",
+            "size": 4488,
+            "mtime_ns": 1796586315000000000,
+            "sha256": "6824c181471a62b3206c4da1591e7d50e79d8f4832044f6fcfa34c13b6bec408"
+          },
+          "cache_manifest": {
+            "version": 2,
+            "num_shards": 4,
+            "num_trajectories": 32,
+            "latent_tokens": 16,
+            "latent_dim": 384,
+            "action_dim": 5,
+            "dtype": "torch.float16",
+            "shard_size": 8,
+            "trajectory_ids": [
+              "visual-cube-single-play-v0-train-00000000-00001001",
+              "visual-cube-single-play-v0-train-00001001-00002002",
+              "visual-cube-single-play-v0-train-00002002-00003003",
+              "visual-cube-single-play-v0-train-00003003-00004004",
+              "visual-cube-single-play-v0-train-00004004-00005005",
+              "visual-cube-single-play-v0-train-00005005-00006006",
+              "visual-cube-single-play-v0-train-00006006-00007007",
+              "visual-cube-single-play-v0-train-00007007-00008008",
+              "visual-cube-single-play-v0-train-00008008-00009009",
+              "visual-cube-single-play-v0-train-00009009-00010010",
+              "visual-cube-single-play-v0-train-00010010-00011011",
+              "visual-cube-single-play-v0-train-00011011-00012012",
+              "visual-cube-single-play-v0-train-00012012-00013013",
+              "visual-cube-single-play-v0-train-00013013-00014014",
+              "visual-cube-single-play-v0-train-00014014-00015015",
+              "visual-cube-single-play-v0-train-00015015-00016016",
+              "visual-cube-single-play-v0-train-00016016-00017017",
+              "visual-cube-single-play-v0-train-00017017-00018018",
+              "visual-cube-single-play-v0-train-00018018-00019019",
+              "visual-cube-single-play-v0-train-00019019-00020020",
+              "visual-cube-single-play-v0-train-00020020-00021021",
+              "visual-cube-single-play-v0-train-00021021-00022022",
+              "visual-cube-single-play-v0-train-00022022-00023023",
+              "visual-cube-single-play-v0-train-00023023-00024024",
+              "visual-cube-single-play-v0-train-00024024-00025025",
+              "visual-cube-single-play-v0-train-00025025-00026026",
+              "visual-cube-single-play-v0-train-00026026-00027027",
+              "visual-cube-single-play-v0-train-00027027-00028028",
+              "visual-cube-single-play-v0-train-00028028-00029029",
+              "visual-cube-single-play-v0-train-00029029-00030030",
+              "visual-cube-single-play-v0-train-00030030-00031031",
+              "visual-cube-single-play-v0-train-00031031-00032032"
+            ],
+            "splits": [
+              "train",
+              "train",
+              "calibration",
+              "train",
+              "train",
+              "train",
+              "train",
+              "train",
+              "train",
+              "train",
+              "train",
+              "train",
+              "calibration",
+              "train",
+              "train",
+              "train",
+              "train",
+              "calibration",
+              "calibration",
+              "train",
+              "train",
+              "train",
+              "calibration",
+              "train",
+              "train",
+              "train",
+              "calibration",
+              "train",
+              "calibration",
+              "train",
+              "train",
+              "train"
+            ],
+            "cluster_ids": [
+              "visual-cube-single-play-v0-train-00000000-00001001",
+              "visual-cube-single-play-v0-train-00001001-00002002",
+              "visual-cube-single-play-v0-train-00002002-00003003",
+              "visual-cube-single-play-v0-train-00003003-00004004",
+              "visual-cube-single-play-v0-train-00004004-00005005",
+              "visual-cube-single-play-v0-train-00005005-00006006",
+              "visual-cube-single-play-v0-train-00006006-00007007",
+              "visual-cube-single-play-v0-train-00007007-00008008",
+              "visual-cube-single-play-v0-train-00008008-00009009",
+              "visual-cube-single-play-v0-train-00009009-00010010",
+              "visual-cube-single-play-v0-train-00010010-00011011",
+              "visual-cube-single-play-v0-train-00011011-00012012",
+              "visual-cube-single-play-v0-train-00012012-00013013",
+              "visual-cube-single-play-v0-train-00013013-00014014",
+              "visual-cube-single-play-v0-train-00014014-00015015",
+              "visual-cube-single-play-v0-train-00015015-00016016",
+              "visual-cube-single-play-v0-train-00016016-00017017",
+              "visual-cube-single-play-v0-train-00017017-00018018",
+              "visual-cube-single-play-v0-train-00018018-00019019",
+              "visual-cube-single-play-v0-train-00019019-00020020",
+              "visual-cube-single-play-v0-train-00020020-00021021",
+              "visual-cube-single-play-v0-train-00021021-00022022",
+              "visual-cube-single-play-v0-train-00022022-00023023",
+              "visual-cube-single-play-v0-train-00023023-00024024",
+              "visual-cube-single-play-v0-train-00024024-00025025",
+              "visual-cube-single-play-v0-train-00025025-00026026",
+              "visual-cube-single-play-v0-train-00026026-00027027",
+              "visual-cube-single-play-v0-train-00027027-00028028",
+              "visual-cube-single-play-v0-train-00028028-00029029",
+              "visual-cube-single-play-v0-train-00029029-00030030",
+              "visual-cube-single-play-v0-train-00030030-00031031",
+              "visual-cube-single-play-v0-train-00031031-00032032"
+            ],
+            "default_split": "train",
+            "calibration_fraction": 0.2,
+            "split_seed": 0
+          },
+          "split": "train",
+          "split_trajectory_counts": {
+            "train": 25,
+            "calibration": 7,
+            "test": 0
+          },
+          "loss_protocol": "ensemble_beta_weighted_gaussian_nll+action_contrastive_margin",
+          "model_config": {
+            "latent_tokens": 16,
+            "latent_dim": 384,
+            "action_dim": 5,
+            "max_horizon": 16,
+            "model_dim": 256,
+            "action_heads": 4,
+            "action_layers": 2,
+            "predictor_layers": 2,
+            "dropout": 0.0,
+            "min_log_var": -6.0,
+            "max_log_var": 4.0,
+            "beta_nll": 0.5,
+            "cosine_weight": 0.1,
+            "inverse_dynamics_weight": 0.1,
+            "manifold_weight": 1.0,
+            "action_contrast_weight": 1.0,
+            "action_contrast_margin": 1.0,
+            "deterministic": false,
+            "ensemble_size": 3
+          },
+          "data_config": {
+            "horizons": [
+              1,
+              2,
+              4,
+              8,
+              16
+            ],
+            "max_horizon": 16
+          },
+          "training_config": {
+            "batch_size": 64,
+            "learning_rate": 0.0003,
+            "variance_warmup_steps": 10,
+            "grad_clip": 1.0
+          },
+          "num_workers": 0,
+          "torch_version": "2.14.1+cu130",
+          "metrics": {
+            "loss": -2.444834500707686,
+            "regression": -2.899583003346226,
+            "cosine": 0.0030362498064835865,
+            "inverse_dynamics": 0.480467635559539,
+            "action_contrast": 0.40639811372384427
+          }
+        },
+        "cache_path": "/content/drive/.shortcut-targets-by-id/1-pRGWmlBPkGHDjsVrEctEJxoGmJcICki/worldmodels-canary/repo/outputs/canary/v0.1.0-canary-7/action_supervised/validation-cache",
+        "cache_identity": {
+          "kind": "cache_manifest",
+          "path": "/content/drive/.shortcut-targets-by-id/1-pRGWmlBPkGHDjsVrEctEJxoGmJcICki/worldmodels-canary/repo/outputs/canary/v0.1.0-canary-7/action_supervised/validation-cache/manifest.json",
+          "size": 4733,
+          "mtime_ns": 1796587568000000000,
+          "sha256": "72293084be25253de18ba1c2332d10b955f2a326b2ad93afa412a11a43e9f94d"
+        },
+        "cache_manifest": {
+          "version": 2,
+          "num_shards": 4,
+          "num_trajectories": 32,
+          "latent_tokens": 16,
+          "latent_dim": 384,
+          "action_dim": 5,
+          "dtype": "torch.float16",
+          "shard_size": 8,
+          "trajectory_ids": [
+            "visual-cube-single-play-v0-validation-00000000-00001001",
+            "visual-cube-single-play-v0-validation-00001001-00002002",
+            "visual-cube-single-play-v0-validation-00002002-00003003",
+            "visual-cube-single-play-v0-validation-00003003-00004004",
+            "visual-cube-single-play-v0-validation-00004004-00005005",
+            "visual-cube-single-play-v0-validation-00005005-00006006",
+            "visual-cube-single-play-v0-validation-00006006-00007007",
+            "visual-cube-single-play-v0-validation-00007007-00008008",
+            "visual-cube-single-play-v0-validation-00008008-00009009",
+            "visual-cube-single-play-v0-validation-00009009-00010010",
+            "visual-cube-single-play-v0-validation-00010010-00011011",
+            "visual-cube-single-play-v0-validation-00011011-00012012",
+            "visual-cube-single-play-v0-validation-00012012-00013013",
+            "visual-cube-single-play-v0-validation-00013013-00014014",
+            "visual-cube-single-play-v0-validation-00014014-00015015",
+            "visual-cube-single-play-v0-validation-00015015-00016016",
+            "visual-cube-single-play-v0-validation-00016016-00017017",
+            "visual-cube-single-play-v0-validation-00017017-00018018",
+            "visual-cube-single-play-v0-validation-00018018-00019019",
+            "visual-cube-single-play-v0-validation-00019019-00020020",
+            "visual-cube-single-play-v0-validation-00020020-00021021",
+            "visual-cube-single-play-v0-validation-00021021-00022022",
+            "visual-cube-single-play-v0-validation-00022022-00023023",
+            "visual-cube-single-play-v0-validation-00023023-00024024",
+            "visual-cube-single-play-v0-validation-00024024-00025025",
+            "visual-cube-single-play-v0-validation-00025025-00026026",
+            "visual-cube-single-play-v0-validation-00026026-00027027",
+            "visual-cube-single-play-v0-validation-00027027-00028028",
+            "visual-cube-single-play-v0-validation-00028028-00029029",
+            "visual-cube-single-play-v0-validation-00029029-00030030",
+            "visual-cube-single-play-v0-validation-00030030-00031031",
+            "visual-cube-single-play-v0-validation-00031031-00032032"
+          ],
+          "splits": [
+            "test",
+            "test",
+            "test",
+            "test",
+            "test",
+            "test",
+            "test",
+            "test",
+            "test",
+            "test",
+            "test",
+            "test",
+            "test",
+            "test",
+            "test",
+            "test",
+            "test",
+            "test",
+            "test",
+            "test",
+            "test",
+            "test",
+            "test",
+            "test",
+            "test",
+            "test",
+            "test",
+            "test",
+            "test",
+            "test",
+            "test",
+            "test"
+          ],
+          "cluster_ids": [
+            "visual-cube-single-play-v0-validation-00000000-00001001",
+            "visual-cube-single-play-v0-validation-00001001-00002002",
+            "visual-cube-single-play-v0-validation-00002002-00003003",
+            "visual-cube-single-play-v0-validation-00003003-00004004",
+            "visual-cube-single-play-v0-validation-00004004-00005005",
+            "visual-cube-single-play-v0-validation-00005005-00006006",
+            "visual-cube-single-play-v0-validation-00006006-00007007",
+            "visual-cube-single-play-v0-validation-00007007-00008008",
+            "visual-cube-single-play-v0-validation-00008008-00009009",
+            "visual-cube-single-play-v0-validation-00009009-00010010",
+            "visual-cube-single-play-v0-validation-00010010-00011011",
+            "visual-cube-single-play-v0-validation-00011011-00012012",
+            "visual-cube-single-play-v0-validation-00012012-00013013",
+            "visual-cube-single-play-v0-validation-00013013-00014014",
+            "visual-cube-single-play-v0-validation-00014014-00015015",
+            "visual-cube-single-play-v0-validation-00015015-00016016",
+            "visual-cube-single-play-v0-validation-00016016-00017017",
+            "visual-cube-single-play-v0-validation-00017017-00018018",
+            "visual-cube-single-play-v0-validation-00018018-00019019",
+            "visual-cube-single-play-v0-validation-00019019-00020020",
+            "visual-cube-single-play-v0-validation-00020020-00021021",
+            "visual-cube-single-play-v0-validation-00021021-00022022",
+            "visual-cube-single-play-v0-validation-00022022-00023023",
+            "visual-cube-single-play-v0-validation-00023023-00024024",
+            "visual-cube-single-play-v0-validation-00024024-00025025",
+            "visual-cube-single-play-v0-validation-00025025-00026026",
+            "visual-cube-single-play-v0-validation-00026026-00027027",
+            "visual-cube-single-play-v0-validation-00027027-00028028",
+            "visual-cube-single-play-v0-validation-00028028-00029029",
+            "visual-cube-single-play-v0-validation-00029029-00030030",
+            "visual-cube-single-play-v0-validation-00030030-00031031",
+            "visual-cube-single-play-v0-validation-00031031-00032032"
+          ],
+          "default_split": "test",
+          "calibration_fraction": 0.0,
+          "split_seed": 0
+        },
+        "split": "test",
+        "split_trajectory_counts": {
+          "train": 0,
+          "calibration": 0,
+          "test": 32
+        },
+        "reference_cache": "/content/drive/.shortcut-targets-by-id/1-pRGWmlBPkGHDjsVrEctEJxoGmJcICki/worldmodels-canary/repo/outputs/canary/v0.1.0-canary-7/action_supervised/train-cache",
+        "use_manifold": true,
+        "threshold_quantile": 0.85,
+        "divergence_quantile": 0.85,
+        "uncertainty_regimes": {
+          "sample_count": 96000,
+          "ood_noise_std": 1.0,
+          "corruption_seed": 0,
+          "regimes": {
+            "in_distribution": {
+              "count": 32000,
+              "mean_cosine": 0.9989792704582214,
+              "mean_l2": 0.5914000272750854,
+              "mean_uncertainty": 0.0044977013021707535,
+              "mean_aleatoric_variance": 0.0035363135393708944,
+              "mean_manifold_drift": 0.0009613877045921981,
+              "mean_inverse_rmse": 0.4459384083747864,
+              "uncertainty_error_correlation": 0.5352808833122253
+            },
+            "shuffled_actions": {
+              "count": 32000,
+              "mean_cosine": 0.9968973994255066,
+              "mean_l2": 1.0576579570770264,
+              "mean_uncertainty": 0.0741506889462471,
+              "mean_aleatoric_variance": 0.07114695012569427,
+              "mean_manifold_drift": 0.0030037316028028727,
+              "mean_inverse_rmse": 0.8195530772209167,
+              "uncertainty_error_correlation": 0.8916789889335632
+            },
+            "ood_state": {
+              "count": 32000,
+              "mean_cosine": 0.6082831025123596,
+              "mean_l2": 13.303580284118652,
+              "mean_uncertainty": 1.9235358238220215,
+              "mean_aleatoric_variance": 1.5389907360076904,
+              "mean_manifold_drift": 0.3845450282096863,
+              "mean_inverse_rmse": 2.893136739730835,
+              "uncertainty_error_correlation": 0.898323655128479
+            }
+          },
+          "per_horizon": {
+            "1": {
+              "count": 6504,
+              "regimes": {
+                "in_distribution": {
+                  "count": 6504,
+                  "mean_cosine": 0.9991256594657898,
+                  "mean_l2": 0.5451911091804504,
+                  "mean_uncertainty": 0.0036701983772218227,
+                  "mean_aleatoric_variance": 0.0028532978612929583,
+                  "mean_manifold_drift": 0.0008169003413058817,
+                  "mean_inverse_rmse": 0.3152911365032196,
+                  "uncertainty_error_correlation": 0.6191689968109131
+                },
+                "shuffled_actions": {
+                  "count": 6504,
+                  "mean_cosine": 0.9949280023574829,
+                  "mean_l2": 1.3962639570236206,
+                  "mean_uncertainty": 0.1393655687570572,
+                  "mean_aleatoric_variance": 0.13443265855312347,
+                  "mean_manifold_drift": 0.0049329171888530254,
+                  "mean_inverse_rmse": 1.556878924369812,
+                  "uncertainty_error_correlation": 0.8856403827667236
+                },
+                "ood_state": {
+                  "count": 6504,
+                  "mean_cosine": 0.6101123094558716,
+                  "mean_l2": 13.278937339782715,
+                  "mean_uncertainty": 1.8799737691879272,
+                  "mean_aleatoric_variance": 1.4968161582946777,
+                  "mean_manifold_drift": 0.3831576406955719,
+                  "mean_inverse_rmse": 1.989426612854004,
+                  "uncertainty_error_correlation": 0.8989637494087219
+                }
+              },
+              "shuffled_action_detection_auroc": 0.974206713930608,
+              "ood_state_detection_auroc": 1.0,
+              "combined_corruption_detection_auroc": 0.9871033096862334
+            },
+            "2": {
+              "count": 6349,
+              "regimes": {
+                "in_distribution": {
+                  "count": 6349,
+                  "mean_cosine": 0.9990448951721191,
+                  "mean_l2": 0.5724716782569885,
+                  "mean_uncertainty": 0.004045507404953241,
+                  "mean_aleatoric_variance": 0.003149442607536912,
+                  "mean_manifold_drift": 0.0008960645645856857,
+                  "mean_inverse_rmse": 0.35767948627471924,
+                  "uncertainty_error_correlation": 0.5487703680992126
+                },
+                "shuffled_actions": {
+                  "count": 6349,
+                  "mean_cosine": 0.9988759160041809,
+                  "mean_l2": 0.6206353902816772,
+                  "mean_uncertainty": 0.006753296125680208,
+                  "mean_aleatoric_variance": 0.0056931632570922375,
+                  "mean_manifold_drift": 0.001060133334249258,
+                  "mean_inverse_rmse": 0.3736077845096588,
+                  "uncertainty_error_correlation": 0.679799497127533
+                },
+                "ood_state": {
+                  "count": 6349,
+                  "mean_cosine": 0.6073988080024719,
+                  "mean_l2": 13.31898021697998,
+                  "mean_uncertainty": 1.9283974170684814,
+                  "mean_aleatoric_variance": 1.5425002574920654,
+                  "mean_manifold_drift": 0.38589730858802795,
+                  "mean_inverse_rmse": 2.0109028816223145,
+                  "uncertainty_error_correlation": 0.8929948210716248
+                }
+              },
+              "shuffled_action_detection_auroc": 0.6415528818909326,
+              "ood_state_detection_auroc": 1.0,
+              "combined_corruption_detection_auroc": 0.8207764781572601
+            },
+            "4": {
+              "count": 6501,
+              "regimes": {
+                "in_distribution": {
+                  "count": 6501,
+                  "mean_cosine": 0.9989036321640015,
+                  "mean_l2": 0.6120860576629639,
+                  "mean_uncertainty": 0.005323892459273338,
+                  "mean_aleatoric_variance": 0.00428759166970849,
+                  "mean_manifold_drift": 0.001036301488056779,
+                  "mean_inverse_rmse": 0.4141709804534912,
+                  "uncertainty_error_correlation": 0.5931219458580017
+                },
+                "shuffled_actions": {
+                  "count": 6501,
+                  "mean_cosine": 0.9981468915939331,
+                  "mean_l2": 0.8077384829521179,
+                  "mean_uncertainty": 0.02562626823782921,
+                  "mean_aleatoric_variance": 0.023848919197916985,
+                  "mean_manifold_drift": 0.0017773477593436837,
+                  "mean_inverse_rmse": 0.49863144755363464,
+                  "uncertainty_error_correlation": 0.8535659313201904
+                },
+                "ood_state": {
+                  "count": 6501,
+                  "mean_cosine": 0.6064954996109009,
+                  "mean_l2": 13.342571258544922,
+                  "mean_uncertainty": 1.9733819961547852,
+                  "mean_aleatoric_variance": 1.5874263048171997,
+                  "mean_manifold_drift": 0.3859555423259735,
+                  "mean_inverse_rmse": 2.584080696105957,
+                  "uncertainty_error_correlation": 0.8998273015022278
+                }
+              },
+              "shuffled_action_detection_auroc": 0.7806385779372365,
+              "ood_state_detection_auroc": 1.0,
+              "combined_corruption_detection_auroc": 0.8903194664288038
+            },
+            "8": {
+              "count": 6449,
+              "regimes": {
+                "in_distribution": {
+                  "count": 6449,
+                  "mean_cosine": 0.9988811612129211,
+                  "mean_l2": 0.6197969317436218,
+                  "mean_uncertainty": 0.0051448470912873745,
+                  "mean_aleatoric_variance": 0.004080351907759905,
+                  "mean_manifold_drift": 0.001064494950696826,
+                  "mean_inverse_rmse": 0.5121487379074097,
+                  "uncertainty_error_correlation": 0.6000186204910278
+                },
+                "shuffled_actions": {
+                  "count": 6449,
+                  "mean_cosine": 0.9967438578605652,
+                  "mean_l2": 1.129800796508789,
+                  "mean_uncertainty": 0.07764564454555511,
+                  "mean_aleatoric_variance": 0.07448555529117584,
+                  "mean_manifold_drift": 0.003160089021548629,
+                  "mean_inverse_rmse": 0.7493231296539307,
+                  "uncertainty_error_correlation": 0.8932451009750366
+                },
+                "ood_state": {
+                  "count": 6449,
+                  "mean_cosine": 0.6096487641334534,
+                  "mean_l2": 13.27138900756836,
+                  "mean_uncertainty": 1.9113478660583496,
+                  "mean_aleatoric_variance": 1.5279641151428223,
+                  "mean_manifold_drift": 0.3833838105201721,
+                  "mean_inverse_rmse": 3.5205838680267334,
+                  "uncertainty_error_correlation": 0.9020158648490906
+                }
+              },
+              "shuffled_action_detection_auroc": 0.9422621534647567,
+              "ood_state_detection_auroc": 0.9999999519110558,
+              "combined_corruption_detection_auroc": 0.9711311849325027
+            },
+            "16": {
+              "count": 6197,
+              "regimes": {
+                "in_distribution": {
+                  "count": 6197,
+                  "mean_cosine": 0.9989397525787354,
+                  "mean_l2": 0.608038067817688,
+                  "mean_uncertainty": 0.00428930064663291,
+                  "mean_aleatoric_variance": 0.0032952313777059317,
+                  "mean_manifold_drift": 0.0009940695017576218,
+                  "mean_inverse_rmse": 0.6379048228263855,
+                  "uncertainty_error_correlation": 0.5062710046768188
+                },
+                "shuffled_actions": {
+                  "count": 6197,
+                  "mean_cosine": 0.9957864284515381,
+                  "mean_l2": 1.3371217250823975,
+                  "mean_uncertainty": 0.12202328443527222,
+                  "mean_aleatoric_variance": 0.11792921274900436,
+                  "mean_manifold_drift": 0.004094073548913002,
+                  "mean_inverse_rmse": 0.9123337268829346,
+                  "uncertainty_error_correlation": 0.8718674182891846
+                },
+                "ood_state": {
+                  "count": 6197,
+                  "mean_cosine": 0.6077231764793396,
+                  "mean_l2": 13.306266784667969,
+                  "mean_uncertainty": 1.9246670007705688,
+                  "mean_aleatoric_variance": 1.5403225421905518,
+                  "mean_manifold_drift": 0.38434427976608276,
+                  "mean_inverse_rmse": 4.416746139526367,
+                  "uncertainty_error_correlation": 0.8977850079536438
+                }
+              },
+              "shuffled_action_detection_auroc": 0.9953884623387836,
+              "ood_state_detection_auroc": 1.0,
+              "combined_corruption_detection_auroc": 0.9976942181495109
+            }
+          },
+          "shuffled_action_detection_auroc": 0.874405125,
+          "ood_state_detection_auroc": 1.0,
+          "combined_corruption_detection_auroc": 0.937202625,
+          "stop_threshold": 0.004849831573665142,
+          "stop_threshold_source": "fixed_calibration"
+        }
+      }
+    }
+  }
+}
